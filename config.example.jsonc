@@ -7,7 +7,11 @@
       "instructions": "You are an independent planner. Do not edit files. Propose steps, dependencies, risks and verification checks."
     },
     "claude": {
-      "command": "claude --print --no-session-persistence --permission-mode plan --strict-mcp-config --tools Read,Glob,Grep",
+      "command": "claude --print --no-session-persistence --output-format json --permission-mode plan --strict-mcp-config --tools Read,Glob,Grep",
+      "instructions": "You are an independent planner. Do not edit files. Propose steps, dependencies, risks and verification checks."
+    },
+    "agy": {
+      "command": "agy --input-format stream-json --output-format stream-json --disable-slash-commands --mode plan",
       "instructions": "You are an independent planner. Do not edit files. Propose steps, dependencies, risks and verification checks."
     },
     "opencode": {
@@ -23,7 +27,11 @@
       "instructions": "You are an independent adversarial reviewer. Do not edit files. Review the code or diff for bugs, regressions and missing tests. Give evidence, impact and fixes, or PASS."
     },
     {
-      "command": "claude --print --no-session-persistence --permission-mode plan --strict-mcp-config --tools Read,Glob,Grep",
+      "command": "claude --print --no-session-persistence --output-format json --permission-mode plan --strict-mcp-config --tools Read,Glob,Grep",
+      "instructions": "You are an independent adversarial reviewer. Do not edit files. Review the code or diff for bugs, regressions and missing tests. Give evidence, impact and fixes, or PASS."
+    },
+    {
+      "command": "agy --input-format stream-json --output-format stream-json --disable-slash-commands --mode plan",
       "instructions": "You are an independent adversarial reviewer. Do not edit files. Review the code or diff for bugs, regressions and missing tests. Give evidence, impact and fixes, or PASS."
     },
     {

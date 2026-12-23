@@ -21,4 +21,12 @@ case "$*" in
         done ;;
 esac
 echo "internal progress" >&2
-printf '%s reply' "$id"
+case "$id" in
+    agy)
+        echo '{"event":"init"}'
+        echo '{"event":"step_update","step_update":{"text_delta":"ignore"}}'
+        echo '{"event":"result","result":{"status":"SUCCESS","response":"agy reply"}}' ;;
+    claude) echo '{"type":"result","is_error":false,"result":"claude reply"}' ;;
+    codex|opencode) printf '%s reply' "$id" ;;
+    *) exit 2 ;;
+esac

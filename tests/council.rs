@@ -109,7 +109,7 @@ fn init_creates_a_previewable_starter_and_never_overwrites_the_user_file() {
         f.council(&["--from", "codex", "--type", "review", "--dry-run"], ""),
         0,
     );
-    assert_eq!(preview["agents"].as_object().unwrap().len(), 2);
+    assert_eq!(preview["agents"].as_object().unwrap().len(), 3);
     f.no_calls();
     fs::write(&path, "{}").unwrap();
     rejects(f.command().arg("init").output().unwrap(), "cannot create");
@@ -128,12 +128,12 @@ fn multiple_callers_exclude_every_matching_agent_and_preserve_the_brief() {
         let result = report(f.council(args, ""), 0);
         assert_eq!(result["from"], "claude");
         assert_eq!(result["excluded_harnesses"], json!(["claude", "codex"]));
-        assert_eq!(result["agents"].as_object().unwrap().len(), 1);
+        assert_eq!(result["agents"].as_object().unwrap().len(), 2);
         for id in ["codex", "claude"] {
             assert!(!f.home.path().join(format!("{id}.args")).exists());
         }
         assert!(f.recorded("opencode", "stdin").ends_with("Review this"));
-        assert_eq!(result["agents"]["opencode"]["status"], "ok");
+        assert_eq!(result["agents"]["agy"]["status"], "ok");
     }
 }
 
@@ -176,6 +176,69 @@ fn multiple_exclusions_fail_safely_for_invalid_and_empty_panels() {
 }
 
 #[test]
+fn each_caller_gets_three_independent_code_reviews_with_the_same_multiline_diff() {
+    for caller in HARNESSES {
+        let f = Fixture::new();
+        f.init();
+        let brief = "Adversarial review\n+ try 'quotes' $(touch injected) 💡\n";
+        let result = report(f.council(&["--from", caller, "-"], brief), 0);
+        assert_eq!(result["task"], "review_code");
+        assert_eq!(result["from"], caller);
+        assert_eq!(result["agents"].as_object().unwrap().len(), 3);
+        assert!(!f.home.path().join(format!("{caller}.args")).exists());
+        for id in HARNESSES.into_iter().filter(|id| *id != caller) {
+            let reply = &result["agents"][id];
+            assert_eq!(
+                reply["answer"].as_str().unwrap().trim(),
+                format!("{id} reply")
+            );
+            assert_eq!(reply["status"], "ok");
+            assert_eq!(result["role"], "reviewer");
+            assert_eq!(reply["harness"], id);
+            let cwd = PathBuf::from(f.recorded(id, "cwd").trim());
+            assert_eq!(
+                cwd.canonicalize().unwrap(),
+                f.project.join("src").canonicalize().unwrap()
+            );
+            let args = f.recorded(id, "args");
+            let input = f.recorded(id, "stdin");
+            let prompt = match id {
+                "agy" => {
+                    assert!(
+                        args.contains("--input-format\nstream-json\n--output-format\nstream-json")
+                    );
+                    assert!(args.contains("--mode\nplan"));
+                    let event: Value = serde_json::from_str(&input).unwrap();
+                    assert_eq!(event["event"], "user");
+                    event["message"]["content"].as_str().unwrap().to_owned()
+                }
+                "claude" => {
+                    assert!(args.contains("--print\n"));
+                    assert!(args.contains("--permission-mode\nplan"));
+                    assert!(args.contains("--tools\nRead,Glob,Grep"));
+                    input
+                }
+                "codex" => {
+                    assert!(args.starts_with("exec\n"));
+                    assert!(args.contains("--sandbox\nread-only"));
+                    input
+                }
+                _ => {
+                    assert!(args.starts_with("run\n--agent\nplan"));
+                    input
+                }
+            };
+            assert!(!args.contains("Adversarial"));
+            assert!(prompt.contains("adversarial reviewer"));
+            assert!(prompt.contains("Review the code or diff"));
+            assert!(prompt.contains("Do not edit"));
+            assert!(prompt.ends_with(brief));
+            assert!(!prompt.contains("reply"));
+        }
+    }
+}
+
+#[test]
 fn project_override_replaces_by_name_removes_and_adds_without_losing_other_agents() {
     let f = Fixture::new();
     f.init();
@@ -183,7 +246,7 @@ fn project_override_replaces_by_name_removes_and_adds_without_losing_other_agent
         r#"{
         // project policy
         "review": {
-            "claude": { "command": "claude --print --model 'team model'",
+            "claude": { "command": "claude --print --output-format json --model 'team model'",
                 "instructions": "Check https://localhost/*x*/" },
             "agy": null,
             "second-codex": {"command":"codex exec --model different"},
@@ -292,12 +355,43 @@ fn invalid_overrides_stop_before_any_process_starts() {
 }
 
 #[test]
+fn starter_planners_use_native_plan_modes_or_read_only_fallback() {
+    let f = Fixture::new();
+    f.init();
+    for (id, flag, mode) in [
+        ("agy", "--mode", "plan"),
+        ("claude", "--permission-mode", "plan"),
+        ("opencode", "--agent", "plan"),
+        ("codex", "--sandbox", "read-only"),
+    ] {
+        let caller = if id == "codex" { "agy" } else { "codex" };
+        let result = report(
+            f.council(
+                &[
+                    "--from", caller, "--role", "planner", "--agent", id, "Plan it",
+                ],
+                "",
+            ),
+            0,
+        );
+        assert_eq!(result["agents"][id]["status"], "ok");
+        assert_eq!(result["task"], "plan");
+        let args = f.recorded(id, "args");
+        let mut values = args.lines();
+        assert!(values.any(|arg| arg == flag), "{id}: {args}");
+        assert_eq!(values.next(), Some(mode), "{id}: {args}");
+        let prompt = f.recorded(id, "stdin");
+        assert!(prompt.contains("independent planner. Do not edit files."));
+    }
+}
+
+#[test]
 fn planners_start_together_and_take_one_argument_briefs() {
     let f = Fixture::new();
     f.configure(
         r#"{"plan":{
         "one":{"command":"codex exec --sandbox read-only --model barrier","instructions":"You are an independent planner."},
-        "two":{"command":"claude --print --permission-mode plan --model barrier","instructions":"You are an independent planner."}
+        "two":{"command":"claude --print --permission-mode plan --output-format json --model barrier","instructions":"You are an independent planner."}
     }}"#,
     );
     let result = report(
@@ -309,6 +403,84 @@ fn planners_start_together_and_take_one_argument_briefs() {
         let text = f.recorded(id, "stdin");
         assert!(text.contains("independent planner"));
         assert!(text.ends_with("Plan it"));
+    }
+}
+
+#[test]
+fn implementers_require_a_single_target_and_get_native_edit_modes() {
+    let f = Fixture::new();
+    f.init();
+    rejects(
+        f.council(&["--from", "agy", "--role", "implementer", "work"], ""),
+        "multiple agents",
+    );
+    f.no_calls();
+    for (id, command, mode) in [
+        (
+            "claude",
+            "claude --print --permission-mode acceptEdits --output-format json",
+            "acceptEdits",
+        ),
+        (
+            "agy",
+            "agy --input-format stream-json --output-format stream-json --mode accept-edits",
+            "accept-edits",
+        ),
+        (
+            "codex",
+            "codex exec --sandbox workspace-write",
+            "workspace-write",
+        ),
+        ("opencode", "opencode run --agent build", "build"),
+    ] {
+        f.configure(&json!({"implement":{"chosen":{"command":command,"writes":true,"instructions":"You are an implementer."}}}).to_string());
+        let caller = if id == "codex" { "agy" } else { "codex" };
+        let result = report(
+            f.council(
+                &[
+                    "--from",
+                    caller,
+                    "--role",
+                    "implementer",
+                    "--agent",
+                    "chosen",
+                    "Fix it",
+                ],
+                "",
+            ),
+            0,
+        );
+        assert_eq!(result["agents"].as_object().unwrap().len(), 1);
+        assert!(f.recorded(id, "args").lines().any(|arg| arg == mode));
+        assert!(f.recorded(id, "stdin").contains("an implementer"));
+    }
+}
+
+#[test]
+fn missing_harness_nonzero_and_malformed_output_preserve_successful_sibling() {
+    let f = Fixture::new();
+    f.configure(
+        r#"{"review":{
+        "good":{"command":"codex exec"},
+        "broken":{"command":"agy --input-format stream-json --output-format stream-json --model corrupt"},
+        "missing":{"command":"claude --print"},
+        "offline":{"command":"agy --input-format stream-json --output-format stream-json --model offline"}
+    }}"#,
+    );
+    fs::remove_file(f.home.path().join("bin/claude")).unwrap();
+    let result = report(f.council(&["--from", "opencode", "Review"], ""), 1);
+    let agents = &result["agents"];
+    assert_eq!(agents["good"]["answer"], "codex reply");
+    for (name, msg) in [
+        ("broken", "invalid agy JSON"),
+        ("missing", "starting claude"),
+        ("offline", "model unavailable"),
+    ] {
+        assert_eq!(agents[name]["status"], "failed");
+        assert!(
+            agents[name]["error"].as_str().unwrap().contains(msg),
+            "{agents}"
+        );
     }
 }
 
@@ -442,7 +614,7 @@ fn merge_is_scoped_to_the_type_and_replaces_whole_invocations() {
     };
     let drafting = preview("plan");
     let plans = drafting["agents"].as_object().unwrap();
-    assert_eq!(plans.len(), 2);
+    assert_eq!(plans.len(), 3);
     assert_eq!(
         plans["claude"]["argv"],
         json!([

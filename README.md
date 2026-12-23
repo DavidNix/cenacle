@@ -57,7 +57,9 @@ redirects are literal arguments. Use a trusted wrapper for other interfaces.
 - Cenacle infers `harness` from the executable filename. On a wrapper, set
   `"harness": "codex"` or the corresponding ID so exclusions apply correctly.
 - Normal calls receive the brief on stdin with optional `instructions` prepended.
-  Choose a command that returns plain text on stdout.
+  Cenacle reads text from stdout. It also understands Claude's JSON output
+  and Antigravity's streaming JSON flags. For another CLI, choose headless
+  text input and output.
 - Use `"writes": true` for any command that can modify the checkout.
   If any selected agent declares writes, select exactly one agent. This
   controls scheduling. The command itself must set appropriate permissions.
@@ -72,13 +74,13 @@ file applies. Both support line and block comments and trailing commas.
 entire entry, including its command, instructions and write setting. Omitted
 entries survive. Lists merge by name, independent of their order. A named
 `null` removes an inherited agent from that type. For example, in a project
-using the starter home config, this removes OpenCode from code review and changes
+using the starter home config, this removes agy from code review and changes
 the Claude review command while keeping all planners.
 
 ```jsonc
 {
   "review": {
-    "opencode": null,
+    "agy": null,
     "claude": {
       "command": "claude --print --model sonnet --permission-mode plan --strict-mcp-config --tools Read,Glob,Grep",
       "instructions": "Check data loss and failure recovery first."
@@ -100,8 +102,8 @@ authentication, installation or whether a command honors its permissions.
 Live calls can consume quota and send project material to external providers.
 
 ```sh
-# Draft a new plan with the starter OpenCode planner.
-cenacle council --from codex --type plan --agent opencode 'Plan the migration.'
+# Draft a new plan with the starter Antigravity planner.
+cenacle council --from codex --type plan --agent agy 'Plan the migration.'
 
 # Review code.
 git diff | cenacle council --from codex --type review

@@ -1,7 +1,8 @@
 //! Run the configured argv verbatim and adapt headless input and output.
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use serde::Serialize;
+use serde_json::{Value, json};
 use tokio::process::Command;
 
 use crate::config::{Agent, Invocation};
@@ -29,6 +30,17 @@ impl Agent {
     }
 }
 
+impl Invocation {
+    fn flag(&self, name: &str, value: &str) -> bool {
+        let args = &self.argv[1..];
+        args.windows(2)
+            .any(|pair| pair[0] == name && pair[1] == value)
+            || args
+                .iter()
+                .any(|arg| arg.split_once('=') == Some((name, value)))
+    }
+}
+
 impl Call {
     pub async fn ask(&self, brief: &str) -> Result<String> {
         let argv = &self.invocation.argv;
@@ -40,8 +52,50 @@ impl Call {
             ),
             None => brief.to_owned(),
         };
-        let answer = process::run(cmd, prompt).await?;
+        let input =
+            if self.harness == "agy" && self.invocation.flag("--input-format", "stream-json") {
+                json!({"event":"user","message":{"content":prompt}}).to_string() + "\n"
+            } else {
+                prompt
+            };
+        let output = process::run(cmd, input).await?;
+        let answer = match self.harness.as_str() {
+            "agy" if self.invocation.flag("--output-format", "stream-json") => agy_answer(&output)?,
+            "claude" if self.invocation.flag("--output-format", "json") => {
+                let result: Value = serde_json::from_str(&output).context("invalid Claude JSON")?;
+                ensure!(
+                    result["is_error"] != true,
+                    "Claude reported an error: {}",
+                    result["result"]
+                );
+                result["result"]
+                    .as_str()
+                    .context("missing Claude result")?
+                    .to_owned()
+            }
+            _ => output,
+        };
         ensure!(!answer.trim().is_empty(), "empty answer");
         Ok(answer)
     }
+}
+
+fn agy_answer(output: &str) -> Result<String> {
+    let line = output
+        .lines()
+        .rev()
+        .find(|l| !l.trim().is_empty())
+        .context("no agy events")?;
+    let event: Value = serde_json::from_str(line).context("invalid agy JSON")?;
+    ensure!(event["event"] == "result", "missing final agy result");
+    let result = &event["result"];
+    ensure!(
+        result["status"] == "SUCCESS",
+        "agy failed: {}",
+        result["error"]
+    );
+    Ok(result["response"]
+        .as_str()
+        .context("missing agy response")?
+        .to_owned())
 }
