@@ -4,18 +4,22 @@
   "plan": {
     "codex": {
       "command": "codex exec --ephemeral --color never --sandbox read-only -",
+      "review_command": "codex exec --ephemeral --color never --sandbox read-only --skip-git-repo-check -",
       "instructions": "You are an independent planner. Do not edit files. Propose steps, dependencies, risks and verification checks."
     },
     "claude": {
       "command": "claude --print --no-session-persistence --output-format json --permission-mode plan --strict-mcp-config --tools Read,Glob,Grep",
+      "review_command": "claude --print --no-session-persistence --output-format json --permission-mode plan --strict-mcp-config --tools ''",
       "instructions": "You are an independent planner. Do not edit files. Propose steps, dependencies, risks and verification checks."
     },
     "agy": {
       "command": "agy --input-format stream-json --output-format stream-json --disable-slash-commands --mode plan",
+      "review_command": "agy --input-format stream-json --output-format stream-json --disable-slash-commands --mode plan --settings '{\"permissions\":{\"deny\":[\"write_file(*)\",\"command(*)\",\"execute_url(*)\",\"mcp(*)\"]}}'",
       "instructions": "You are an independent planner. Do not edit files. Propose steps, dependencies, risks and verification checks."
     },
     "opencode": {
       "command": "opencode run --agent plan",
+      "review_command": "opencode run --agent plan --standalone",
       "instructions": "You are an independent planner. Do not edit files. Propose steps, dependencies, risks and verification checks."
     }
   },

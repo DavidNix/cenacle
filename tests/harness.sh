@@ -6,6 +6,10 @@ test "$CENACLE_CHILD" = 1
 printf '%s\n' "$@" > "$HOME/$id.args"
 pwd > "$HOME/$id.cwd"
 /bin/cat > "$HOME/$id.stdin"
+if test "$id" = opencode && test -f opencode.json; then
+    /bin/cat opencode.json > "$HOME/opencode.policy"
+fi
+if test -f "$HOME/attempt-write"; then echo "attempted change" > PLAN.md; fi
 case "$*" in
     *"--model "offline*) echo 'model unavailable' >&2; exit 17 ;;
     *"--model "empty*) exit 0 ;;

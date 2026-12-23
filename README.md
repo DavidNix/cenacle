@@ -26,6 +26,7 @@ and `implement`. Add a type such as `release-notes` directly in JSONC.
   "plan": {
     "codex": {
       "command": "codex exec --ephemeral --sandbox read-only -",
+      "review_command": "codex exec --ephemeral --sandbox read-only --skip-git-repo-check -",
       "instructions": "Propose steps, dependencies and checks. Do not edit files."
     }
   },
@@ -102,6 +103,12 @@ authentication, installation or whether a command honors its permissions.
 Live calls can consume quota and send project material to external providers.
 
 ```sh
+# Preview plan critique, excluding Codex and a Claude coauthor.
+cenacle council --from codex,claude --review-plan --dry-run
+
+# Critique the existing plan with those same exclusions.
+cenacle council --from codex,claude --review-plan < PLAN.md
+
 # Draft a new plan with the starter Antigravity planner.
 cenacle council --from codex --type plan --agent agy 'Plan the migration.'
 
@@ -125,6 +132,21 @@ still use the same underlying model. The default type is `review`. The older
 Use a single brief argument or pipe text with `-` or no argument. No diff or
 transcript is attached automatically. The CLI sets `CENACLE_CHILD=1` to reject
 recursive councils that inherit the environment.
+
+### Plan critique
+
+`--review-plan` reuses the `plan` agents. It supplies critique-only instructions
+instead of the drafting instructions. Include the full plan and necessary
+evidence in the brief. Each agent runs outside the checkout in its own
+temporary directory. If present, `review_command` is the complete invocation
+for that mode. Otherwise the same `command` runs. Writers are rejected.
+
+The starter uses native plan modes and the [Codex read-only sandbox](https://developers.openai.com/codex/noninteractive/).
+Its critique commands disable Claude tools, apply [Antigravity deny rules](https://antigravity.google/docs/permissions/?tab=cli),
+and start a private OpenCode server. Cenacle sets a temporary [OpenCode tool policy](https://opencode.ai/docs/policies/)
+for plan critiques. Use a version with `--standalone` and policy support.
+Temporary directories protect against routine relative writes. They cannot
+confine arbitrary executables, plugins or absolute paths.
 
 ## Results
 
@@ -168,4 +190,5 @@ cargo test
 
 The Unix [end-to-end tests](tests/council.rs) run the binary in a temporary
 home and project with local stand-ins for the harnesses. They cover exact
-arguments, custom types, config merging, exclusions, parallelism and partial failures without credentials or paid model calls.
+arguments, custom types, config merging, exclusions, parallelism, plan
+isolation and partial failures without credentials or paid model calls.

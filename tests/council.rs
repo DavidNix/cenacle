@@ -342,6 +342,7 @@ fn invalid_overrides_stop_before_any_process_starts() {
         r#"{"plan":{"a":{"command":"  "}}}"#,
         r#"{"plan":{"a":{"command":"codex exec 'oops"}}}"#,
         r#"{"review":{"a":{"command":"claude --print","harness":"codex"}}}"#,
+        r#"{"plan":{"a":{"command":"agy","review_command":"codex exec"}}}"#,
         r#"{"plan":{"a":{"command":"agy","model":"oops"}}}"#,
         r#"{"review":[{"command":"claude --print"},{"command":"claude --print"}]}"#,
     ] {
@@ -351,6 +352,137 @@ fn invalid_overrides_stop_before_any_process_starts() {
             ".cenacle.jsonc",
         );
     }
+    f.no_calls();
+}
+
+#[test]
+fn plan_review_reuses_planners_and_keeps_relative_writes_out_of_the_project() {
+    let f = Fixture::new();
+    f.init();
+    let plan = f.project.join("src/PLAN.md");
+    let original = "1. Delete the old schema.\n2. Verify data migration.\n";
+    fs::write(&plan, original).unwrap();
+    fs::write(f.home.path().join("attempt-write"), "").unwrap();
+    let result = report(
+        f.council(&["--from", "codex", "--review-plan", "-"], original),
+        0,
+    );
+    assert_eq!(result["task"], "review_plan");
+    assert_eq!(result["role"], "planner");
+    assert_eq!(result["agents"].as_object().unwrap().len(), 3);
+    assert!(!f.home.path().join("codex.args").exists());
+    let second = report(
+        f.council(
+            &[
+                "--from",
+                "agy",
+                "--role",
+                "planner",
+                "--review-plan",
+                "--agent",
+                "codex",
+            ],
+            original,
+        ),
+        0,
+    );
+    assert_eq!(second["agents"]["codex"]["status"], "ok");
+    assert_eq!(fs::read_to_string(plan).unwrap(), original);
+    for id in HARNESSES {
+        let dir = PathBuf::from(f.recorded(id, "cwd").trim());
+        assert!(
+            !dir.exists(),
+            "scratch directory was not cleaned up: {dir:?}"
+        );
+        let input = f.recorded(id, "stdin");
+        let prompt = if id == "agy" {
+            serde_json::from_str::<Value>(&input).unwrap()["message"]["content"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        } else {
+            input
+        };
+        assert!(prompt.contains("Critique only"));
+        assert!(prompt.contains("Do not rewrite"));
+        assert!(!prompt.contains("Propose a sequence"));
+        assert!(prompt.ends_with(original));
+    }
+    let codex = f.recorded("codex", "args");
+    assert!(codex.contains("--sandbox\nread-only"));
+    assert!(codex.contains("--skip-git-repo-check"));
+    let claude = f.recorded("claude", "args");
+    assert!(claude.contains("--permission-mode\nplan"));
+    assert!(claude.contains("--strict-mcp-config\n--tools\n\n"));
+    let agy = f.recorded("agy", "args");
+    assert!(agy.contains("--mode\nplan"));
+    let settings = agy
+        .split_once("--settings\n")
+        .unwrap()
+        .1
+        .lines()
+        .next()
+        .unwrap();
+    let settings: Value = serde_json::from_str(settings).unwrap();
+    for rule in ["write_file(*)", "command(*)", "mcp(*)"] {
+        assert!(
+            settings["permissions"]["deny"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(rule))
+        );
+    }
+    let opencode = f.recorded("opencode", "args");
+    assert!(opencode.contains("--agent\nplan\n--standalone"));
+    let policy: Value = serde_json::from_str(&f.recorded("opencode", "policy")).unwrap();
+    assert_eq!(
+        policy["policies"][0],
+        json!({"action":"tool.use","resource":"*","effect":"deny"})
+    );
+}
+
+#[test]
+fn preview_and_validation_never_fall_back_to_code_review_or_implementation() {
+    let f = Fixture::new();
+    f.init();
+    let preview = report(
+        f.council(
+            &["--from", "codex,claude", "--review-plan", "--dry-run"],
+            "",
+        ),
+        0,
+    );
+    assert_eq!(preview["task"], "review_plan");
+    assert_eq!(preview["agents"].as_object().unwrap().len(), 2);
+    assert_eq!(preview["agents"]["agy"]["status"], "selected");
+    assert_eq!(preview["agents"]["opencode"]["status"], "selected");
+    for role in ["implementer", "reviewer"] {
+        rejects(
+            f.council(
+                &["--from", "codex", "--review-plan", "--role", role, "plan"],
+                "",
+            ),
+            "planner role",
+        );
+    }
+    rejects(
+        f.council(
+            &[
+                "--from",
+                "codex",
+                "--review-plan",
+                "--agent",
+                "agy-review",
+                "plan",
+            ],
+            "",
+        ),
+        "no eligible",
+    );
+    rejects(
+        f.council(&["--from", "codex", "--review-plan"], ""),
+        "empty",
+    );
     f.no_calls();
 }
 
@@ -627,6 +759,15 @@ fn merge_is_scoped_to_the_type_and_replaces_whole_invocations() {
         ])
     );
     assert!(plans["claude"].get("instructions").is_none());
+    let critique = report(
+        f.council(&["--from", "codex", "--review-plan", "--dry-run"], ""),
+        0,
+    );
+    assert_eq!(
+        critique["agents"]["claude"]["argv"],
+        plans["claude"]["argv"]
+    );
+    assert_eq!(critique["agents"]["claude"]["isolated"], true);
     let review = preview("review");
     assert!(review["agents"].get("claude").is_none());
     assert_eq!(
@@ -635,6 +776,24 @@ fn merge_is_scoped_to_the_type_and_replaces_whole_invocations() {
     );
     assert_eq!(preview("qa")["agents"]["claude"]["command"], "claude -p");
     assert_eq!(preview("implement")["agents"]["opencode"]["writes"], true);
+    f.no_calls();
+}
+
+#[test]
+fn arbitrary_writing_types_are_single_agent_and_cannot_review_a_plan() {
+    let f = Fixture::new();
+    f.configure(r#"{
+        "fix":{"one":{"command":"codex exec","writes":true},"two":{"command":"opencode run","writes":true}},
+        "plan":{"one":{"command":"codex exec","writes":true}}
+    }"#);
+    rejects(
+        f.council(&["--from", "agy", "--type", "fix", "work"], ""),
+        "multiple agents",
+    );
+    rejects(
+        f.council(&["--from", "agy", "--review-plan", "work"], ""),
+        "cannot use a writer",
+    );
     f.no_calls();
 }
 

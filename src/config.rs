@@ -18,6 +18,7 @@ struct Entry {
     name: Option<String>,
     harness: Option<String>,
     command: String,
+    review_command: Option<String>,
     instructions: Option<String>,
     #[serde(default)]
     writes: bool,
@@ -51,6 +52,7 @@ impl Invocation {
 pub struct Agent {
     pub harness: String,
     pub command: Invocation,
+    pub review_command: Option<Invocation>,
     pub instructions: Option<String>,
     pub writes: bool,
 }
@@ -74,13 +76,22 @@ impl Entry {
             "use name only for list entries"
         );
         let command = Invocation::parse(self.command)?;
+        let review_command = self.review_command.map(Invocation::parse).transpose()?;
         let executable = command.executable()?;
+        let inferred = self.harness.is_none();
         let harness = self.harness.unwrap_or_else(|| executable.to_owned());
         check_name(&harness)?;
-        ensure!(
-            !BUILT_INS.contains(&executable) || executable == harness,
-            "command uses {executable} but harness is {harness}"
-        );
+        for invocation in std::iter::once(&command).chain(&review_command) {
+            let exe = invocation.executable()?;
+            ensure!(
+                !BUILT_INS.contains(&exe) || exe == harness,
+                "command uses {exe} but harness is {harness}"
+            );
+            ensure!(
+                !inferred || exe == executable,
+                "set harness explicitly when using different wrapper programs"
+            );
+        }
         let name = key.or(self.name).unwrap_or_else(|| harness.clone());
         check_name(&name)?;
         Ok((
@@ -88,6 +99,7 @@ impl Entry {
             Agent {
                 harness,
                 command,
+                review_command,
                 instructions: self.instructions,
                 writes: self.writes,
             },

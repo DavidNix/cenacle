@@ -42,6 +42,9 @@ struct Request {
     /// Older spelling for --type, also accepts planner, reviewer and implementer
     #[arg(long, conflicts_with = "kind")]
     role: Option<String>,
+    /// Use plan agents to critique the supplied plan outside the checkout
+    #[arg(long)]
+    review_plan: bool,
     /// Narrow the selection to one named agent
     #[arg(long)]
     agent: Option<String>,
@@ -81,15 +84,21 @@ struct Report<'a> {
 }
 
 impl Request {
-    fn kind(&self) -> &str {
-        match (self.kind.as_deref(), self.role.as_deref()) {
+    fn kind(&self) -> Result<&str> {
+        let kind = match (self.kind.as_deref(), self.role.as_deref()) {
             (Some(kind), _) => kind,
             (_, Some("planner")) => "plan",
             (_, Some("reviewer")) => "review",
             (_, Some("implementer")) => "implement",
             (_, Some(other)) => other,
+            _ if self.review_plan => "plan",
             _ => "review",
-        }
+        };
+        ensure!(
+            !self.review_plan || kind == "plan",
+            "--review-plan only works with the planner role (--type plan)"
+        );
+        Ok(kind)
     }
 }
 
@@ -118,7 +127,7 @@ async fn council(mut request: Request) -> Result<ExitCode> {
         "nested council calls are disabled"
     );
     let brief = request.brief.take();
-    let kind = request.kind();
+    let kind = request.kind()?;
     let mut excluded_harnesses = Vec::new();
     for harness in &request.from {
         if !excluded_harnesses.contains(harness) {
@@ -129,10 +138,11 @@ async fn council(mut request: Request) -> Result<ExitCode> {
     let calls = Config::load()?
         .select(kind, &excluded_harnesses, request.agent.as_deref())?
         .into_iter()
-        .map(|(name, agent)| (name, agent.prepare()))
-        .collect::<Vec<_>>();
+        .map(|(name, agent)| Ok((name, agent.prepare(request.review_plan)?)))
+        .collect::<Result<Vec<_>>>()?;
     // Preserve the conventional role and task labels for existing consumers.
     let (role, task) = match kind {
+        "plan" if request.review_plan => ("planner", "review_plan"),
         "plan" => ("planner", "plan"),
         "review" => ("reviewer", "review_code"),
         "implement" => ("implementer", "implement"),
