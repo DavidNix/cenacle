@@ -156,17 +156,17 @@ async fn council(mut request: Request) -> Result<ExitCode> {
         task,
         agents: BTreeMap::new(),
     };
+    let brief = (!request.dry_run).then(|| read_brief(brief)).transpose()?;
     let mut tasks = JoinSet::new();
-    if request.dry_run {
-        for (name, call) in calls {
-            report.agents.insert(name, Outcome::Selected { call });
-        }
-    } else {
-        let brief = read_brief(brief)?;
+    let (cancel, _) = tokio::sync::watch::channel(false);
+    #[cfg(unix)]
+    let mut signals = process::Signals::new()?;
+    if let Some(brief) = brief {
         for (name, call) in calls {
             let brief = Arc::clone(&brief);
+            let cancelled = cancel.subscribe();
             tasks.spawn(async move {
-                let outcome = match call.ask(&brief).await {
+                let outcome = match call.ask(&brief, cancelled).await {
                     Ok(answer) => Outcome::Ok {
                         harness: call.harness,
                         answer,
@@ -179,18 +179,34 @@ async fn council(mut request: Request) -> Result<ExitCode> {
                 (name, outcome)
             });
         }
+    } else {
+        for (name, call) in calls {
+            report.agents.insert(name, Outcome::Selected { call });
+        }
     }
-    tokio::select! {
-        result = async {
-            while let Some(reply) = tasks.join_next().await {
-                let (name, result) = reply.context("agent task failed")?;
+    let signal = async {
+        #[cfg(unix)]
+        {
+            signals.recv().await
+        }
+        #[cfg(not(unix))]
+        {
+            tokio::signal::ctrl_c().await?;
+            Ok::<_, io::Error>(130)
+        }
+    };
+    tokio::pin!(signal);
+    while !tasks.is_empty() {
+        tokio::select! {
+            reply = tasks.join_next() => {
+                let (name, result) = reply.unwrap().context("agent task failed")?;
                 report.agents.insert(name, result);
             }
-            Ok::<_, anyhow::Error>(())
-        } => result?,
-        signal = tokio::signal::ctrl_c() => {
-            signal?;
-            return Ok(ExitCode::from(130));
+            code = &mut signal => {
+                cancel.send_replace(true);
+                while tasks.join_next().await.is_some() {}
+                return Ok(ExitCode::from(code?));
+            }
         }
     }
     println!("{}", serde_json::to_string_pretty(&report)?);

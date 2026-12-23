@@ -11,6 +11,12 @@ if test "$id" = opencode && test -f opencode.json; then
 fi
 if test -f "$HOME/attempt-write"; then echo "attempted change" > PLAN.md; fi
 case "$*" in
+    *"--model "orphan*|*"--model "hanging*)
+        trap '' TERM
+        /bin/sleep 12 &
+        echo "$!" > "$HOME/$id.helper"
+        case "$*" in *orphan*) printf finished; exit 0 ;; esac
+        wait ;;
     *"--model "offline*) echo 'model unavailable' >&2; exit 17 ;;
     *"--model "empty*) exit 0 ;;
     *"--model "corrupt*) echo 'bad data'; exit 0 ;;

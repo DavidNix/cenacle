@@ -64,7 +64,11 @@ impl Invocation {
 }
 
 impl Call {
-    pub async fn ask(&self, brief: &str) -> Result<String> {
+    pub async fn ask(
+        &self,
+        brief: &str,
+        cancelled: tokio::sync::watch::Receiver<bool>,
+    ) -> Result<String> {
         let argv = &self.invocation.argv;
         let mut cmd = Command::new(&argv[0]);
         cmd.args(&argv[1..]);
@@ -101,7 +105,7 @@ impl Call {
             } else {
                 prompt
             };
-        let output = process::run(cmd, input).await?;
+        let output = process::run(cmd, input, cancelled).await?;
         let answer = match self.harness.as_str() {
             "agy" if self.invocation.flag("--output-format", "stream-json") => agy_answer(&output)?,
             "claude" if self.invocation.flag("--output-format", "json") => {

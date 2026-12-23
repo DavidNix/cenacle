@@ -186,7 +186,12 @@ confine arbitrary executables, plugins or absolute paths.
 
 ## Results
 
-Cenacle waits for all agents to finish. Press Ctrl+C to cancel. Inspect the
+Cenacle waits without a time limit. On Unix, Ctrl+C, SIGTERM and SIGHUP
+cancel all agent process groups. Cenacle sends SIGTERM, gives each launcher
+up to one second to exit, then kills remaining group members and reaps the
+launcher. It also cleans up helpers when their launcher exits normally.
+Detached services outside the group and remote jobs are outside its control.
+Killing Cenacle itself with SIGKILL prevents cleanup. Inspect the
 working tree before retrying an interrupted implementation. Cenacle caps each
 output stream at 8 MiB per agent and never automatically retries.
 

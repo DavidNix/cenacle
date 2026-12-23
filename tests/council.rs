@@ -806,3 +806,61 @@ fn a_plain_text_command_for_a_known_harness_uses_plain_streams() {
     let result = report(f.council(&["--from", "codex", "hello"], ""), 0);
     assert_eq!(result["agents"]["focus"]["answer"], "hello");
 }
+
+fn wait_until(mut done: impl FnMut() -> bool) {
+    for _ in 0..250 {
+        if done() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    panic!("process did not reach the expected state");
+}
+
+#[test]
+fn launcher_exit_closes_inherited_pipes_and_removes_helpers() {
+    let f = Fixture::new();
+    f.configure(r#"{"review":{"one":{"command":"claude --model orphan"}}}"#);
+    let mut child = f
+        .command()
+        .args(["council", "--from", "codex", "hello"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    wait_until(|| child.try_wait().unwrap().is_some());
+    let result = report(child.wait_with_output().unwrap(), 0);
+    assert_eq!(result["agents"]["one"]["answer"], "finished");
+    assert_gone(&f, "claude");
+}
+
+fn assert_gone(f: &Fixture, name: &str) {
+    let pid =
+        rustix::process::Pid::from_raw(f.recorded(name, "helper").trim().parse().unwrap()).unwrap();
+    wait_until(|| rustix::process::test_kill_process(pid) == Err(rustix::io::Errno::SRCH));
+}
+
+#[test]
+fn signals_clean_up_all_agent_groups_and_isolated_directories() {
+    use rustix::process::{Pid, Signal, kill_process};
+    for (signal, code) in [(Signal::TERM, 143), (Signal::INT, 130), (Signal::HUP, 129)] {
+        let f = Fixture::new();
+        f.configure(r#"{"plan":{"one":{"command":"claude --model hanging"},"two":{"command":"codex --model hanging"}}}"#);
+        let mut child = f
+            .command()
+            .args(["council", "--from", "agy", "--review-plan", "hello"])
+            .spawn()
+            .unwrap();
+        wait_until(|| {
+            ["claude", "codex"]
+                .iter()
+                .all(|id| f.home.path().join(format!("{id}.helper")).exists())
+        });
+        kill_process(Pid::from_raw(child.id() as i32).unwrap(), signal).unwrap();
+        wait_until(|| child.try_wait().unwrap().is_some());
+        assert_eq!(child.wait().unwrap().code(), Some(code));
+        for id in ["claude", "codex"] {
+            assert_gone(&f, id);
+            assert!(!PathBuf::from(f.recorded(id, "cwd").trim()).exists());
+        }
+    }
+}
