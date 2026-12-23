@@ -1,0 +1,11 @@
+[package]
+name = "cenacle"
+version = "0.1.0"
+edition = "2024"
+description = "Ask independent headless coding agents to review, plan, or implement a task"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4.6", features = ["derive"] }
+[dev-dependencies]
+tempfile = "3"

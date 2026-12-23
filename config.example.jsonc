@@ -1,0 +1,47 @@
+{
+  // Each command includes the executable and every flag. The brief arrives on stdin.
+  // Named objects and lists both merge by agent name within the same type.
+  "plan": {
+    "codex": {
+      "command": "codex exec --ephemeral --color never --sandbox read-only -",
+      "instructions": "You are an independent planner. Do not edit files. Propose steps, dependencies, risks and verification checks."
+    },
+    "claude": {
+      "command": "claude --print --no-session-persistence --permission-mode plan --strict-mcp-config --tools Read,Glob,Grep",
+      "instructions": "You are an independent planner. Do not edit files. Propose steps, dependencies, risks and verification checks."
+    },
+    "opencode": {
+      "command": "opencode run --agent plan",
+      "instructions": "You are an independent planner. Do not edit files. Propose steps, dependencies, risks and verification checks."
+    }
+  },
+
+  // In lists, name defaults to the harness. Use distinct names for multiple models.
+  "review": [
+    {
+      "command": "codex exec --ephemeral --color never --sandbox read-only -",
+      "instructions": "You are an independent adversarial reviewer. Do not edit files. Review the code or diff for bugs, regressions and missing tests. Give evidence, impact and fixes, or PASS."
+    },
+    {
+      "command": "claude --print --no-session-persistence --permission-mode plan --strict-mcp-config --tools Read,Glob,Grep",
+      "instructions": "You are an independent adversarial reviewer. Do not edit files. Review the code or diff for bugs, regressions and missing tests. Give evidence, impact and fixes, or PASS."
+    },
+    {
+      "command": "opencode run --agent plan",
+      "instructions": "You are an independent adversarial reviewer. Do not edit files. Review the code or diff for bugs, regressions and missing tests. Give evidence, impact and fixes, or PASS."
+    }
+  ],
+
+  "implement": {
+    "codex": {
+      "command": "codex exec --ephemeral --color never --sandbox workspace-write -",
+      "writes": true,
+      "instructions": "You are an implementer. Make only the requested changes, test them, and report the results and remaining risks. Do not commit or push."
+    },
+    "opencode": {
+      "command": "opencode run --agent build",
+      "writes": true,
+      "instructions": "You are an implementer. Make only the requested changes, test them, and report the results and remaining risks. Do not commit or push."
+    }
+  }
+}
