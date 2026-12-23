@@ -46,8 +46,8 @@ and `implement`. Add a type such as `release-notes` directly in JSONC.
 ```
 
 **Each command is the entire invocation.** Include every flag, including model
-and permissions. Cenacle splits POSIX-style quoted words and shows the
-resolved arguments in the preview. No extra flags are added. Shell variables, pipes and
+and permissions. Cenacle splits POSIX-style quoted words and launches the
+executable directly. No extra flags are added. Shell variables, pipes and
 redirects are literal arguments. Use a trusted wrapper for other interfaces.
 
 - Use a named object or a list for any type. List entries may specify `name`,
@@ -56,6 +56,8 @@ redirects are literal arguments. Use a trusted wrapper for other interfaces.
   periods and hyphens and cannot start with a hyphen.
 - Cenacle infers `harness` from the executable filename. On a wrapper, set
   `"harness": "codex"` or the corresponding ID so exclusions apply correctly.
+- Normal calls receive the brief on stdin with optional `instructions` prepended.
+  Choose a command that returns plain text on stdout.
 - Use `"writes": true` for any command that can modify the checkout.
   If any selected agent declares writes, select exactly one agent. This
   controls scheduling. The command itself must set appropriate permissions.
@@ -88,3 +90,80 @@ the Claude review command while keeping all planners.
 To migrate from the older flat `agents` file, group entries under their type
 and replace each model setting with an explicit flag in the full command.
 Keep only the type groups at the top level. Preview the result before use.
+
+## Run a council
+
+**Treat project configurations as executable code.** A project can change the
+commands and recipients. Inspect the preview's `argv`, instructions and writer
+status. Previewing reads no brief and runs no programs. It cannot check
+authentication, installation or whether a command honors its permissions.
+Live calls can consume quota and send project material to external providers.
+
+```sh
+# Draft a new plan with the starter OpenCode planner.
+cenacle council --from codex --type plan --agent opencode 'Plan the migration.'
+
+# Review code.
+git diff | cenacle council --from codex --type review
+
+# Use the custom type above.
+cenacle council --from codex --type release-notes < changes.txt
+
+# Let a single implementer edit the current checkout.
+cenacle council --from claude --type implement --agent codex \
+  'Add a regression test for a missing config file and run it.'
+```
+
+List the caller first in `--from`. Repeat the flag, use commas, or set
+`CENACLE_FROM=codex,claude`. Flags replace the environment list. Every listed
+harness is excluded even when named via `--agent`. Multiple harnesses can
+still use the same underlying model. The default type is `review`. The older
+`--role planner`, `--role reviewer` and `--role implementer` spellings also work.
+
+Use a single brief argument or pipe text with `-` or no argument. No diff or
+transcript is attached automatically. The CLI sets `CENACLE_CHILD=1` to reject
+recursive councils that inherit the environment.
+
+## Results
+
+Cenacle waits for all agents to finish. Press Ctrl+C to cancel. Inspect the
+working tree before retrying an interrupted implementation. Cenacle caps each
+output stream at 8 MiB per agent and never automatically retries.
+
+Stdout contains a JSON report with the selected `type`, caller, exclusions,
+and results keyed by agent name. For example, a successful code review might
+return
+
+```json
+{
+  "from": "codex",
+  "excluded_harnesses": ["codex"],
+  "type": "review",
+  "role": "reviewer",
+  "task": "review_code",
+  "agents": {
+    "claude": {
+      "harness": "claude",
+      "status": "ok",
+      "answer": "The migration drops the old table before verifying the copy."
+    }
+  }
+}
+```
+
+Preview entries use `selected`. Failed agents have `status: "failed"` and an
+`error` field. Exit 0 means all selected calls succeeded or a preview succeeded.
+Exit 1 can include partial results, so read stdout even on failure. Setup errors
+go to stderr without a report. Invalid CLI syntax exits 2.
+
+## Development
+
+```sh
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+```
+
+The Unix [end-to-end tests](tests/council.rs) run the binary in a temporary
+home and project with local stand-ins for the harnesses. They cover exact
+arguments, custom types, config merging, exclusions, parallelism and partial failures without credentials or paid model calls.

@@ -1,13 +1,17 @@
 mod config;
 mod harness;
 mod jsonc;
+mod process;
 
 use std::collections::BTreeMap;
+use std::io::{self, IsTerminal, Read};
 use std::process::ExitCode;
+use std::sync::Arc;
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use clap::{Args, Parser, Subcommand};
 use serde::Serialize;
+use tokio::task::JoinSet;
 
 use config::Config;
 use harness::Call;
@@ -23,7 +27,7 @@ struct Cli {
 enum Command {
     /// Create the starter configuration in ~/.config/cenacle/config.jsonc
     Init,
-    /// Preview matching agents in other harnesses as JSON
+    /// Ask matching agents in other harnesses and return their answers as JSON
     Council(Request),
 }
 
@@ -44,6 +48,8 @@ struct Request {
     /// Show the effective commands without reading stdin or launching agents
     #[arg(long)]
     dry_run: bool,
+    /// Self-contained task and context. Use - or omit it to read stdin
+    brief: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -52,6 +58,14 @@ enum Outcome {
     Selected {
         #[serde(flatten)]
         call: Call,
+    },
+    Ok {
+        harness: String,
+        answer: String,
+    },
+    Failed {
+        harness: String,
+        error: String,
     },
 }
 
@@ -79,8 +93,31 @@ impl Request {
     }
 }
 
-fn council(request: Request) -> Result<ExitCode> {
-    ensure!(request.dry_run, "Use --dry-run to inspect this selection");
+fn read_brief(brief: Option<String>) -> Result<Arc<str>> {
+    let brief = match brief {
+        Some(text) if text != "-" => text,
+        _ => {
+            ensure!(
+                !io::stdin().is_terminal(),
+                "supply a brief as an argument or pipe it to stdin"
+            );
+            let mut text = String::new();
+            io::stdin()
+                .read_to_string(&mut text)
+                .context("reading brief")?;
+            text
+        }
+    };
+    ensure!(!brief.trim().is_empty(), "the brief is empty");
+    Ok(brief.into())
+}
+
+async fn council(mut request: Request) -> Result<ExitCode> {
+    ensure!(
+        std::env::var_os("CENACLE_CHILD").is_none(),
+        "nested council calls are disabled"
+    );
+    let brief = request.brief.take();
     let kind = request.kind();
     let mut excluded_harnesses = Vec::new();
     for harness in &request.from {
@@ -109,17 +146,60 @@ fn council(request: Request) -> Result<ExitCode> {
         task,
         agents: BTreeMap::new(),
     };
-    for (name, call) in calls {
-        report.agents.insert(name, Outcome::Selected { call });
+    let mut tasks = JoinSet::new();
+    if request.dry_run {
+        for (name, call) in calls {
+            report.agents.insert(name, Outcome::Selected { call });
+        }
+    } else {
+        let brief = read_brief(brief)?;
+        for (name, call) in calls {
+            let brief = Arc::clone(&brief);
+            tasks.spawn(async move {
+                let outcome = match call.ask(&brief).await {
+                    Ok(answer) => Outcome::Ok {
+                        harness: call.harness,
+                        answer,
+                    },
+                    Err(e) => Outcome::Failed {
+                        harness: call.harness,
+                        error: format!("{e:#}"),
+                    },
+                };
+                (name, outcome)
+            });
+        }
+    }
+    tokio::select! {
+        result = async {
+            while let Some(reply) = tasks.join_next().await {
+                let (name, result) = reply.context("agent task failed")?;
+                report.agents.insert(name, result);
+            }
+            Ok::<_, anyhow::Error>(())
+        } => result?,
+        signal = tokio::signal::ctrl_c() => {
+            signal?;
+            return Ok(ExitCode::from(130));
+        }
     }
     println!("{}", serde_json::to_string_pretty(&report)?);
-    Ok(ExitCode::SUCCESS)
+    let failed = report
+        .agents
+        .values()
+        .any(|r| matches!(r, Outcome::Failed { .. }));
+    Ok(if failed {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    })
 }
 
-fn main() -> Result<ExitCode> {
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> Result<ExitCode> {
     match Cli::parse().command {
         Command::Init => config::init()?,
-        Command::Council(request) => return council(request),
+        Command::Council(request) => return council(request).await,
     }
     Ok(ExitCode::SUCCESS)
 }
