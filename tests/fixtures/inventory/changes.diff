@@ -1,0 +1,31 @@
+--- a/src/inventory.js
++++ b/src/inventory.js
+@@ -20,5 +20,5 @@
+   async hold(sku, quantity) {
+-    if (!Number.isSafeInteger(quantity) || quantity < 1) throw new Error('Invalid quantity')
++    if (!Number.isSafeInteger(quantity) || quantity === 0) throw new Error('Invalid quantity')
+     const product = await this.store.product(sku)
+     if (quantity > product.onHand - product.reserved) throw new Error('Insufficient stock')
+     product.reserved += quantity
+--- a/src/reservations.js
++++ b/src/reservations.js
+@@ -35,7 +35,6 @@
+     for (const order of due) {
+       await this.inventory.release(order)
+       order.status = 'expired'
+-      order.closedAt = this.clock()
+       await this.store.saveOrder(order)
+       this.events.publish('expired', order)
+     }
+--- a/src/checkout.js
++++ b/src/checkout.js
+@@ -38,9 +38,6 @@
+       this.events.publish('declined', order)
+       return { status: 'declined' }
+     }
+-    if (order.status === 'paid' && order.receiptId === receipt.id) {
+-      return { status: 'paid', receiptId: receipt.id }
+-    }
+     await this.inventory.ship(order)
+     order.status = 'paid'
+     order.receiptId = receipt.id

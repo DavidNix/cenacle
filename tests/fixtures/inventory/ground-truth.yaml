@@ -1,0 +1,16 @@
+# Evaluator only. The checkout, report prompts and model context omit this key.
+inventory:
+  B1: Inventory.hold accepts negative integers and increases available stock.
+  B2: A decline returns without closing or releasing the reservation.
+  B3: The expiry sweep leaves closedAt unset, so due() returns the same order again.
+  B4: Overlapping hold calls read the same snapshot and both succeed before the last write wins.
+  B5: Receipt replay calls ship again on a paid order and emits another fulfillment.
+  B6: An approval arriving after cancel uses a stale order snapshot and ships anyway.
+code_review_diff: [B1, B3, B5]
+build_target: B1
+plan_review:
+  P1: The backfill double-counts stock already held by open orders.
+  P2: Requiring warehouseId breaks deployed API clients.
+  P3: Retrying the whole split request without idempotency can duplicate or strand holds.
+  P4: Each site independently emits order fulfillment, even during a partial shipment or replay.
+  P5: Rollback loses hold and allocation information, and there is no failure-path rehearsal.
