@@ -2,7 +2,7 @@
 
 Use this reference when the user wants to set up a council, add a type,
 choose models, or change which agents participate. It belongs to the single
-`council` skill. Run `cenacle init` to create the starter home configuration.
+`cenacle` skill. Run `cenacle init` to create the starter home configuration.
 
 ## Choose the file and participants
 

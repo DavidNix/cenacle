@@ -4,10 +4,10 @@ Cenacle lets your coding agent ask other headless CLIs for help. The main
 agent owns the conversation, verifies findings and recommends what to do.
 
 ```text
-$council adversarial review the plan
+$cenacle adversarial review the plan
 ```
 
-With the starter configuration and Codex as the caller, the `council` skill
+With the starter configuration and Codex as the caller, the `cenacle` skill
 briefs Claude Code, Antigravity and OpenCode in parallel. Each planner critiques
 the same plan independently. Codex checks their claims and reports disagreements.
 
@@ -19,27 +19,27 @@ Individual harnesses may retain their own logs and sessions.
 
 Install Rust with Cargo and Node.js with npm. Sign in to the harnesses you
 want to use. From the Cenacle checkout, install the CLI and the
-[council skill](skills/council/SKILL.md) for Codex.
+[cenacle skill](skills/cenacle/SKILL.md) for Codex.
 
 ```sh
 cargo install --locked --path .
-npx skills add . --skill council --agent codex -g
+npx skills add . --skill cenacle --agent codex -g
 ```
 
 For Claude Code, replace `codex` with `claude-code`. The `-g` flag installs
 the skill for your user. To install it for a single project, run
-`npx skills add /path/to/cenacle --skill council --agent codex` from that
+`npx skills add /path/to/cenacle --skill cenacle --agent codex` from that
 project instead. Only the main agent needs the skill.
 
 The [Skills CLI](https://github.com/vercel-labs/skills/blob/main/docs/creating-skills.md)
-discovers `skills/council/SKILL.md` and copies its
-[configuration reference](skills/council/references/create-config.md).
+discovers `skills/cenacle/SKILL.md` and copies its
+[configuration reference](skills/cenacle/references/create-config.md).
 Check discovery from this checkout with `npx skills add . --list`.
 
 ### Initialize configuration
 
-Start a fresh session and ask `$council initialize my config` in Codex or
-`/council initialize my config` in Claude Code. The skill guides the main agent
+Start a fresh session and ask `$cenacle initialize my config` in Codex or
+`/cenacle initialize my config` in Claude Code. The skill guides the main agent
 through selecting participants, configuring headless commands and previewing
 the result. For project-only setup, ask it to create `.cenacle.jsonc` in the
 project root.
