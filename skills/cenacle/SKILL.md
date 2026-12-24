@@ -48,7 +48,7 @@ Follow these steps for setup or when a preview reports no configuration.
    | Critique an existing plan, including adversarial review | `--review-plan` (uses planners) |
    | Propose a new plan | `--type plan` |
    | Review code or a diff | `--type review` |
-   | Explicitly implement changes | `--type implement` with a single writer |
+   | Explicitly implement changes | `--type build` with a single writer |
    | Run a user-defined type | `--type NAME` using the exact top-level key |
 
    For a plan review, return findings only. Never edit the plan or code, run

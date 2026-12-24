@@ -8,7 +8,7 @@ agent owns the conversation and synthesizes the results.
   Define launch and resume commands, input formatting, and output parsing
   (including session ID extraction) in configuration. Keep the Rust CLI
   generic so new harnesses work without recompiling Cenacle.
-- Support reviewer, planner, and implementer roles. Exclude all harnesses
+- Use `review`, `plan`, and `build` as the starter task types. Exclude all harnesses
   listed in `--from` for every role, even when an agent is named explicitly.
 - Use native headless plan mode for planners whenever available. Otherwise
   use a read-only sandbox with planning instructions.

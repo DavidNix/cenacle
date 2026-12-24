@@ -44,7 +44,7 @@
     }
   ],
 
-  "implement": {
+  "build": {
     "codex": {
       "command": "codex exec --ephemeral --color never --sandbox workspace-write -",
       "writes": true,

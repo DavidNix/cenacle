@@ -89,7 +89,7 @@ impl Request {
             (Some(kind), _) => kind,
             (_, Some("planner")) => "plan",
             (_, Some("reviewer")) => "review",
-            (_, Some("implementer")) => "implement",
+            (_, Some("implementer")) => "build",
             (_, Some(other)) => other,
             _ if self.review_plan => "plan",
             _ => "review",
@@ -145,7 +145,7 @@ async fn council(mut request: Request) -> Result<ExitCode> {
         "plan" if request.review_plan => ("planner", "review_plan"),
         "plan" => ("planner", "plan"),
         "review" => ("reviewer", "review_code"),
-        "implement" => ("implementer", "implement"),
+        "build" => ("implementer", "build"),
         custom => (custom, custom),
     };
     let mut report = Report {

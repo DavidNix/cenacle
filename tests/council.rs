@@ -565,7 +565,7 @@ fn implementers_require_a_single_target_and_get_native_edit_modes() {
         ),
         ("opencode", "opencode run --agent build", "build"),
     ] {
-        f.configure(&json!({"implement":{"chosen":{"command":command,"writes":true,"instructions":"You are an implementer."}}}).to_string());
+        f.configure(&json!({"build":{"chosen":{"command":command,"writes":true,"instructions":"You are an implementer."}}}).to_string());
         let caller = if id == "codex" { "agy" } else { "codex" };
         let result = report(
             f.council(
@@ -775,7 +775,7 @@ fn merge_is_scoped_to_the_type_and_replaces_whole_invocations() {
         json!(["claude", "--print"])
     );
     assert_eq!(preview("qa")["agents"]["claude"]["command"], "claude -p");
-    assert_eq!(preview("implement")["agents"]["opencode"]["writes"], true);
+    assert_eq!(preview("build")["agents"]["opencode"]["writes"], true);
     f.no_calls();
 }
 

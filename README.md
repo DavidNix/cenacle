@@ -55,7 +55,7 @@ caller in place of `codex`.
 ## Choose types and commands
 
 Every top-level JSONC key defines a type. The starter uses `plan`, `review`
-and `implement`. Add a type such as `release-notes` directly in JSONC.
+and `build`. Add a type such as `release-notes` directly in JSONC.
 
 ```jsonc
 {
@@ -155,7 +155,7 @@ git diff | cenacle council --from codex --type review
 cenacle council --from codex --type release-notes < changes.txt
 
 # Let a single implementer edit the current checkout.
-cenacle council --from claude --type implement --agent codex \
+cenacle council --from claude --type build --agent codex \
   'Add a regression test for a missing config file and run it.'
 ```
 
