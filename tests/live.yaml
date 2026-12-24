@@ -1,0 +1,63 @@
+# This file is loaded alone via --config. The Rust driver is the caller.
+harnesses:
+  inventory-test:
+    command: inventory-test
+  codex: &codex
+    command: codex exec --model gpt-6-luna --effort low --json --color never --sandbox read-only -
+    resume: codex exec --color never --sandbox read-only resume --model gpt-6-luna --effort low --json {session_id} -
+    review_command: codex exec --model gpt-6-luna --effort low --ephemeral --json --color never --sandbox read-only --skip-git-repo-check -
+    output: |
+      if event.type == "thread.started" then
+        return { session_id = event.thread_id }
+      elseif event.type == "item.completed" and event.item.type == "agent_message" then
+        return { answer = event.item.text }
+      elseif event.type == "turn.failed" then
+        return { error = event.error and event.error.message or "Codex turn failed" }
+      elseif event.type == "turn.completed" then
+        return { usage = event.usage }
+      end
+  agy: &agy
+    command: agy --model gemini-helium-low --input-format stream-json --output-format stream-json --disable-slash-commands --mode plan
+    resume: agy --model gemini-helium-low --input-format stream-json --output-format stream-json --disable-slash-commands --mode plan --conversation {session_id}
+    review_command: >-
+      agy --model gemini-helium-low --input-format stream-json --output-format stream-json --disable-slash-commands --mode plan
+      --settings '{"permissions":{"deny":["write_file(*)","command(*)","execute_url(*)","mcp(*)"]}}'
+    input: |
+      return { event = "user", message = { content = prompt } }
+    output: |
+      if event.event == "init" then
+        return { session_id = event.conversation_id }
+      elseif event.event == "result" then
+        local r = event.result
+        if r.status ~= "SUCCESS" then return { error = r.error or "Antigravity failed" } end
+        return { session_id = r.conversation_id, answer = r.response, usage = r.usage }
+      end
+  opencode: &opencode
+    command: opencode run --agent plan --format json --standalone --model 'nixlab-large/nixlab/large1#low'
+    resume: opencode run --agent plan --format json --standalone --model 'nixlab-large/nixlab/large1#low' --session {session_id}
+    review_command: opencode run --agent plan --format json --standalone --model 'nixlab-large/nixlab/large1#low'
+    review_files:
+      opencode.json: |
+        {"policies":[{"action":"tool.use","resource":"*","effect":"deny"}]}
+    output: |
+      if event.type == "error" then
+        local data = event.error and event.error.data
+        return { error = data and data.message or "OpenCode failed" }
+      elseif event.type == "text" then
+        return { session_id = event.sessionID, answer = event.part.text }
+      end
+
+plan:
+  codex: *codex
+  agy: *agy
+  opencode: *opencode
+review:
+  codex: *codex
+  agy: *agy
+  opencode: *opencode
+build:
+  codex:
+    <<: *codex
+    command: codex exec --model gpt-6-luna --effort low --json --color never --sandbox workspace-write -
+    resume: codex exec --color never --sandbox workspace-write resume --model gpt-6-luna --effort low --json {session_id} -
+    writes: true
