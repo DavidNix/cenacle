@@ -199,7 +199,7 @@ pub fn init() -> Result<()> {
 }
 
 impl Config {
-    pub fn load() -> Result<Self> {
+    pub fn load(explicit: Option<&Path>) -> Result<Self> {
         let mut config = Self::default();
         // A calling harness can be absent from the user's roster. Recognize
         // the starter IDs for exclusions without enabling any participants.
@@ -211,6 +211,14 @@ impl Config {
                 .keys()
                 .cloned(),
         );
+        if let Some(path) = explicit {
+            ensure!(
+                config.apply_file(path)?,
+                "no configuration at {}",
+                path.display()
+            );
+            return Ok(config);
+        }
         let mut found = config.apply(&home_file()?)?;
         let home = env::home_dir();
         for dir in env::current_dir()?.ancestors() {
@@ -284,23 +292,28 @@ impl Config {
 
     fn apply(&mut self, path: &Path) -> Result<bool> {
         for ext in ["yaml", "yml", "jsonc"] {
-            let file = path.with_extension(ext);
-            let content = match fs::read_to_string(&file) {
-                Ok(text) => text,
-                Err(e) if e.kind() == ErrorKind::NotFound => continue,
-                Err(e) => return Err(e).with_context(|| format!("reading {}", file.display())),
-            };
-            let parsed = if ext == "jsonc" {
-                jsonc::parse(&content)
-            } else {
-                yaml::parse(&content)
-            };
-            parsed
-                .and_then(|value| self.merge(value))
-                .with_context(|| format!("invalid config {}", file.display()))?;
-            return Ok(true);
+            if self.apply_file(&path.with_extension(ext))? {
+                return Ok(true);
+            }
         }
         Ok(false)
+    }
+
+    fn apply_file(&mut self, file: &Path) -> Result<bool> {
+        let content = match fs::read_to_string(file) {
+            Ok(text) => text,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(e).with_context(|| format!("reading {}", file.display())),
+        };
+        let parsed = if file.extension().is_some_and(|ext| ext == "jsonc") {
+            jsonc::parse(&content)
+        } else {
+            yaml::parse(&content)
+        };
+        parsed
+            .and_then(|value| self.merge(value))
+            .with_context(|| format!("invalid config {}", file.display()))?;
+        Ok(true)
     }
 
     fn merge(&mut self, value: Value) -> Result<()> {

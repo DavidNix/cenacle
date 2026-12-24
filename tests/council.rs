@@ -1301,3 +1301,21 @@ fn no_resume_or_session_leak_from_an_isolated_plan_review() {
         assert!(result["agents"][name].get("session_id").is_none());
     }
 }
+
+#[test]
+fn explicit_config_bypasses_both_rosters_and_never_falls_back() {
+    let f = Fixture::new();
+    f.init();
+    f.yaml("invalid project [");
+    fs::write(
+        f.project.join("isolated.yaml"),
+        "review:\n  only:\n    command: codex exec\n",
+    )
+    .unwrap();
+    let preview = |file| f.council(&["--config", file, "--from", "agy", "--dry-run"], "");
+    let result = report(preview("../isolated.yaml"), 0);
+    assert_eq!(result["agents"].as_object().unwrap().len(), 1);
+    assert_eq!(result["agents"]["only"]["harness"], "codex");
+    rejects(preview("../isolated.yml"), "no configuration at");
+    f.no_calls();
+}

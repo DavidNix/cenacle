@@ -8,6 +8,7 @@ mod yaml;
 
 use std::collections::BTreeMap;
 use std::io::{self, IsTerminal, Read};
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 
@@ -39,6 +40,9 @@ struct Request {
     /// Caller first, then other harnesses to exclude. Repeat --from or use commas
     #[arg(long, env = "CENACLE_FROM", required = true, value_delimiter = ',')]
     from: Vec<String>,
+    /// Read only this file, bypassing both home and project configuration
+    #[arg(long, value_name = "FILE")]
+    config: Option<PathBuf>,
     /// Select any configured top-level type (default: review)
     #[arg(long = "type", value_name = "NAME")]
     kind: Option<String>,
@@ -151,7 +155,7 @@ async fn council(mut request: Request) -> Result<ExitCode> {
         );
     }
     // Validate every selected entry before starting any of them.
-    let calls = Config::load()?
+    let calls = Config::load(request.config.as_deref())?
         .select(
             kind,
             &excluded_harnesses,

@@ -89,6 +89,10 @@ includes [Codex](https://developers.openai.com/codex/noninteractive/),
 Set `writes: true` for an agent that may edit the checkout. Such an agent
 must run alone. The actual command determines its permissions.
 
+For an isolated roster, pass `--config FILE` to `cenacle council`. This loads
+only that file and fails if it is missing. It leaves the harnesses' own
+account settings intact.
+
 ### Project overrides
 
 Cenacle reads the home file and the nearest `.cenacle.yaml` from the current
