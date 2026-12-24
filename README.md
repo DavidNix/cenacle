@@ -226,7 +226,90 @@ Preview entries use `selected`. Failed agents have `status: "failed"` and an
 Exit 1 can include partial results, so read stdout even on failure. Setup errors
 go to stderr without a report. Invalid CLI syntax exits 2.
 
+## Inventory E2E suite
+
+[Inventory](examples/inventory/README.md) is a dependency-free JavaScript shop
+with an asynchronous store, expiring holds, payments and fulfillment events.
+Its ten public tests pass with six deliberately seeded defects. The
+[inventory runner](tests/live.rs) copies only the application, public tests
+and briefs into a fresh temporary Git repository for each scenario. The
+scoring key and regression tests stay outside it. A temporary checkout
+isolates ordinary edits, but does not sandbox arbitrary agent commands.
+
+Use Git and Node.js 22.13 or newer. No npm install is needed.
+
+```sh
+# Free. Runs all four planning rounds, both reviews and a simulated fix.
+npm --prefix examples/inventory test
+cargo test --test live
+
+# Preview the exact participant list without starting providers.
+cargo run -- council --config tests/live.yaml --from inventory-test --type plan --dry-run
+```
+
+### Live runs
+
+**These commands send example material to providers and can consume credits.**
+Review [tests/live.yaml](tests/live.yaml) first. Install and sign in to the
+needed CLIs. The live suite uses just three model selections.
+
+| Harness | Selection |
+| --- | --- |
+| agy | `gemini-helium-low` |
+| Codex | `gpt-6-luna` with `--effort low` |
+| OpenCode | `nixlab-large/nixlab/large1#low`, configured in your OpenCode profile |
+
+The Rust driver is the caller, identified as `inventory-test`. The suite
+uses `--config` so personal Cenacle settings cannot add recipients. Every
+run previews the selected harnesses, models and write permissions before
+dispatch. Start with one scenario. Only the build scenario edits a checkout.
+
+```sh
+# Six turns, three initial plans and three resumed answers.
+cargo test --test live continuous_planning -- --ignored --nocapture
+
+# Twelve turns, adding an outage and a final comparison across agents.
+CENACLE_LIVE_ROUNDS=4 cargo test --test live continuous_planning -- --ignored --nocapture
+
+# Three turns each.
+cargo test --test live plan_review -- --ignored --nocapture
+cargo test --test live code_review -- --ignored --nocapture
+
+# One Codex turn.
+cargo test --test live build -- --ignored --nocapture
+
+# All four live scenarios, 13 turns at the default two planning rounds.
+cargo test --test live -- --ignored --nocapture --test-threads=1
+```
+
+### What to look for
+
+- **Planning.** Each planner receives a unique private reference with a
+  multi-warehouse proposal request. The next prompt adds split fulfillment
+  and compatibility constraints. Every follow-up must return the original
+  session ID, the right reference and a nonempty reply beyond the reference. The optional
+  fourth round includes excerpts from the three outage responses with
+  references removed. No session history is supplied by the test runner.
+- **Plan review.** Each agent critiques the [rollout](tests/fixtures/inventory/flawed-plan.md)
+  outside the checkout. No session ID should be exposed.
+- **Code review.** The [diff](tests/fixtures/inventory/changes.diff) introduces
+  three of the six defects. The suite verifies that the diff matches the
+  checkout and that all read-only scenarios leave the working tree clean.
+- **Build.** The suite first reproduces all six known bad outcomes.
+  Codex must fix negative quantities by editing only `src/inventory.js`.
+  The runner checks the public tests and the external B1 regression.
+  The other five bugs are deliberately outside this task.
+
+Use `--nocapture` to see answers, round duration and any usage the provider
+reports. Compare each review with the [private rubric](tests/fixtures/inventory/ground-truth.yaml).
+Record supported findings per agent, false positives and the union of
+findings. These are manual quality measurements. The automated checks
+cover execution, response shape, recall, isolation and the requested fix.
+The demo's original files are never used as the writer's working tree.
+
 ## Development
+
+The full offline suite requires Git and Node.js 22.13 or newer.
 
 ```sh
 cargo fmt --check
@@ -238,5 +321,5 @@ The Unix [end-to-end tests](tests/council.rs) run the binary in a temporary
 home and project with local stand-ins for the harnesses. They cover exact
 arguments, custom types, config merging, exclusions, parallelism, plan
 isolation, Lua limits, session continuity, signal cleanup and partial failures.
-A fifth stand-in uses a protocol defined solely in YAML. Tests need no
+A fifth stand-in uses a protocol defined solely in YAML. Default tests need no
 provider credentials, network access or paid model calls.
