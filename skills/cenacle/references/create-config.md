@@ -1,162 +1,120 @@
-# Create or update a Cenacle configuration
+# Configure a Cenacle roster
 
-Use this reference when the user wants to set up a council, add a type,
-choose models, or change which agents participate. It belongs to the single
-`cenacle` skill. Run `cenacle init` to create the starter home configuration.
+The [starter YAML](../assets/config.example.yaml) is the exact file installed
+by `cenacle init`. It contains start, resume and isolated plan review recipes
+for Codex, Claude Code, Antigravity and OpenCode. Use the copy packaged with
+this skill when setting up a project without a home file.
 
-## Choose the file and participants
+## Choose a scope
 
-1. Read the existing home file at `~/.config/cenacle/config.jsonc` and the
-   nearest `.cenacle.jsonc` in the project. Look upward only through the Git
-   root or home directory. Preserve unrelated entries and comments.
-2. Use the home file for personal defaults. Use the project file for local
-   changes. A project may stand alone. `cenacle init` writes a complete starter
-   home file only when none exists. Review the recipients before the first run.
-3. Use the harnesses and models the user wants. Inspect the installed CLI's
-   help for headless flags. Never start a paid session to check configuration.
-   Keep credentials out of commands. A preview prints commands verbatim.
-4. Treat project config as executable code. Review the actual program, arguments,
-   instructions and recipients before launching. Run only trusted commands.
+1. Inspect `~/.config/cenacle/config.yaml` and the nearest `.cenacle.yaml` at
+   or above the current directory. Stop at the Git root or the user's home.
+   Cenacle checks `.yaml`, `.yml`, then legacy `.jsonc` at each location and
+   takes the first match. Preserve settings unrelated to the request.
+2. For new personal defaults run `cenacle init`. For a project-only setup,
+   copy the relevant anchors and categories into the project's `.cenacle.yaml`.
+   Keep only the participants the user wants. Check installed versions and
+   flags with local help. Avoid paid calls during setup.
+3. Project entries replace whole home entries by category and agent name.
+   Other names survive. Remove a home participant from a category with
+   `review: {claude: null}`. An empty category leaves inherited entries intact.
+   YAML aliases can only reference earlier anchors in the same document.
+   Copy the whole entry, including hooks and permissions, when overriding it.
 
-## Write the full invocation
+## Define a harness once
 
-Each top-level key names a type you can pass to `--type`. New types need no
-Rust changes. Use a map keyed by agent name or a list of entries.
+Put reusable definitions under `harnesses`. The CLI never launches that section.
+An alias like `*assistant` copies an entry. Use `<<: *assistant` to change
+individual fields. For example, this hypothetical program accepts a JSON
+object on stdin and emits JSON events on stdout.
 
-```jsonc
-{
-  "plan": {
-    "codex": {
-      "command": "codex exec --ephemeral --color never --sandbox read-only -",
-      "review_command": "codex exec --ephemeral --color never --sandbox read-only --skip-git-repo-check -",
-      "instructions": "Propose a plan with risks and verification steps. Do not edit files."
-    }
-  },
-  "review": [
-    {
-      "name": "regressions",
-      "command": "claude --print --permission-mode plan --strict-mcp-config --tools Read,Glob,Grep",
-      "instructions": "Inspect the diff for regressions. Cite the changed lines."
-    }
-  ],
-  "release-notes": {
-    "editor": { "command": "opencode run --agent plan" }
-  }
-}
+```yaml
+harnesses:
+  assistant: &assistant
+    command: example-cli run --read-only --json
+    resume: example-cli continue --read-only --json {session_id}
+    input: |
+      return { question = prompt }
+    output: |
+      if event.failure then return { error = event.failure } end
+      if event.started then return { session_id = event.started.id } end
+      if event.done then return { answer = event.done.text } end
+
+plan:
+  assistant: *assistant
+review:
+  regressions:
+    <<: *assistant
+    instructions: Look for regressions in the supplied diff.
 ```
 
-- `command` is required. Include the executable, subcommand, model, mode and
-  all flags. Cenacle splits POSIX-style quoted words and executes them
-  directly. Single quotes group one argument. `''` passes an empty argument.
-  JSON double quotes inside a command must be escaped. No shell expansion,
-  pipelines, redirection, prompt placeholders or automatic flags. Use an
-  absolute path or an executable on PATH. A trusted wrapper can adapt a CLI
-  that cannot accept stdin.
-- `harness` defaults to the executable's filename. Set it explicitly on wrappers
-  so `--from` excludes the actual host. Multiple agents can share a harness.
-  In lists, `name` defaults to the harness. Give each variant a distinct name.
-  Use letters, digits, periods, underscores and hyphens in identifiers, with
-  no initial hyphen.
-- `instructions` adds context before the brief. Without it, normal calls
-  receive the original brief. Put role expectations and evidence requirements
-  in the instructions or the brief. Put model flags in the command.
-- Mark every command that can edit the checkout with `"writes": true`.
-  Cenacle requires a single selected agent for those runs. This field controls
-  scheduling. The executable and its flags determine actual file access.
-- `--review-plan` selects the same `plan` entries and uses critique-only
-  instructions in a temporary directory per agent. Use `review_command`
-  for a complete replacement invocation when that context needs different
-  flags. Otherwise Cenacle uses `command`. Keep both invocations on the same
-  harness and pin the same model in both if requested. Writers are rejected.
-  Supply the entire plan and necessary evidence on stdin.
+- Each top-level key except `harnesses` is a category accepted by `--type`.
+  Use a mapping keyed by agent name, or a list of entries with optional
+  `name` (defaults to the harness). Give variants distinct names. Names use
+  ASCII letters, digits, underscores, dots and hyphens with no leading hyphen.
+- Only `command` is required. Provide the executable, model, permissions and
+  every other flag. Cenacle splits POSIX-quoted words and runs argv directly.
+  Pipes, redirections and environment references are literal arguments.
+  The prompt arrives on stdin. Keep credentials out of commands and hooks.
+- Harness identity defaults to the executable filename. On a wrapper, set
+  `harness` to the real harness ID so `--from` excludes every variant.
+  An anchor or agent name can differ from this ID.
+- `resume` is a complete command with exactly one standalone `{session_id}`
+  argument. Keep the same model, permissions and output protocol as `command`.
+  Remove flags that disable session storage. Never use a latest-session flag.
+- Keep plan and review commands read-only. Use native headless plan mode
+  where available. A write-capable command needs `writes: true` and must
+  run alone. When overriding a command via a YAML merge, update its resume
+  command too. Set `resume: null` to turn continuation off.
+- Plan critiques reuse `plan` entries and run in fresh temporary directories.
+  Supply a complete `review_command` for different permissions and keep the
+  same input/output protocol. `review_files` maps plain filenames to text
+  created only in that directory. See the starter's OpenCode policy.
 
-## Harness command recipes
+## Write the Lua hooks
 
-Use these as starting points. Check each installed CLI before changing flags.
-Keep plan and code review commands read-only. Only enable edits for an
-explicit implementation request. Never add a permission bypass.
+A hook is the body of a Lua chunk. Without hooks, stdin and stdout are plain
+text. Only configured snippets execute. Input and output have separate VMs.
 
-### Codex
+| Hook | Receives | Returns |
+| --- | --- | --- |
+| `input` | `prompt`, the full brief including instructions | A string sent verbatim or a table sent as one JSON line |
+| `output` | `event`, one decoded JSON value at a time, in stdout order | `nil` to ignore, or a table with the fields below |
 
-Check `codex exec --help`. Use the final dash to read the brief from stdin.
-Headless Codex uses a read-only sandbox for planning. Put `--model MODEL`
-before the dash if requested.
+- Return `session_id` as a string wherever the harness supplies it. It can
+  arrive separately from the answer. It must stay consistent across events
+  and match the requested ID on resume. Use 1–256 ASCII letters, digits,
+  underscores, dots or hyphens with no leading hyphen.
+- Return `answer` for the final assistant message. Cenacle keeps the last
+  answer string. If the harness provides only deltas, accumulate them in a
+  Lua global and return the assembled string on the completion event.
+- Return `error` for a failed turn. An error fails that agent even after an
+  earlier answer. Optional `usage` passes through the latest JSON-compatible
+  usage value. Cenacle does not route on it.
+- A single JSON document and a stream of JSON events both work. Configure
+  stdout to contain JSON only. The output VM lives for one agent response.
+  JSON arrays are one-based in Lua, JSON null becomes nil and an empty
+  returned table represents an object. Avoid sparse or mixed-key arrays.
 
-```jsonc
-{
-  "command": "codex exec --ephemeral --color never --sandbox read-only -",
-  "review_command": "codex exec --ephemeral --color never --sandbox read-only --skip-git-repo-check -"
-}
-```
+The embedded environment exposes `assert`, `error`, `ipairs`, `next`, `pairs`,
+`select`, `tonumber`, `tostring` and `type`. It has no filesystem, shell,
+network, modules or dynamic loading. Each VM has a 32 MiB memory budget
+and a two-million-instruction budget across calls. These limits apply to
+the hooks. An agent has no execution deadline.
 
-The plan critique runs outside Git. For implementation, use
-`codex exec --ephemeral --color never --sandbox workspace-write -`.
+## Verify before a run
 
-### Claude Code
-
-Check `claude --help`. Use print mode and native plan permissions.
-Cenacle extracts the result when `--output-format json` is present. Plain
-text works too. The empty tool list in the second command is intentional.
-
-```jsonc
-{
-  "command": "claude --print --no-session-persistence --output-format json --permission-mode plan --strict-mcp-config --tools Read,Glob,Grep",
-  "review_command": "claude --print --no-session-persistence --output-format json --permission-mode plan --strict-mcp-config --tools ''"
-}
-```
-
-For implementation use
-`claude --print --no-session-persistence --output-format json --permission-mode acceptEdits`.
-
-### Antigravity
-
-Check `agy --help`. Keep both streaming flags. Cenacle sends one JSON user
-event over stdin and extracts the final successful result. Use native plan
-mode. The quoted settings object is a single argument.
-
-```jsonc
-{
-  "command": "agy --input-format stream-json --output-format stream-json --disable-slash-commands --mode plan",
-  "review_command": "agy --input-format stream-json --output-format stream-json --disable-slash-commands --mode plan --settings '{\"permissions\":{\"deny\":[\"write_file(*)\",\"command(*)\",\"execute_url(*)\",\"mcp(*)\"]}}'"
-}
-```
-
-For implementation use
-`agy --input-format stream-json --output-format stream-json --disable-slash-commands --mode accept-edits`.
-
-### OpenCode
-
-Check `opencode run --help`. Use the plan agent and default text output.
-For plan critique use a version supporting `--standalone` and tool policies.
-Cenacle writes a temporary tool-deny policy in the isolated directory.
-
-```jsonc
-{
-  "command": "opencode run --agent plan",
-  "review_command": "opencode run --agent plan --standalone"
-}
-```
-
-For implementation use `opencode run --agent build`. Models use
-`--model provider/model`.
-
-## Merge and verify
-
-A project entry replaces the full home entry with the same type and name.
-Other names survive. Lists merge by name, never by position. Use the map form
-to remove an inherited entry, for example `{"review":{"regressions":null}}`.
-An empty group adds nothing. To migrate an older flat roster, group the entries
-by type and put each complete invocation and any model options in `command`.
-
-Preview each affected type from the target project using the actual host
-as `--from`. For example, when called from Codex, use
+Preview each category and any continuation using the real caller.
+For example, from Codex run
 
 ```sh
-cenacle council --from codex --type review --dry-run
-cenacle council --from codex --type release-notes --dry-run
+cenacle council --from codex --type plan --dry-run
+cenacle council --from codex --type plan --resume claude=example-id --dry-run
 cenacle council --from codex --review-plan --dry-run
+cenacle council --from codex --type build --agent opencode --dry-run
 ```
 
-Inspect `argv`, harness identity, writer status and instructions. A type with
-only excluded agents will report no eligible participants. Keep the exclusion.
-A preview validates the config and selection without launching any programs.
+Inspect argv, instructions, Lua hooks, scratch files, writer flags and
+recipients. Preview checks Lua syntax without executing the hooks or
+launching a harness. Check new schemas with recorded or synthetic events
+in a disposable local stand-in before sending project material.
