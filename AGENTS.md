@@ -3,7 +3,11 @@
 Cenacle is a Rust CLI for coordinating headless coding agents. The invoking
 agent owns the conversation and synthesizes the results.
 
-- Keep one skill named `cenacle`. Keep harness-specific behavior in the CLI.
+- Keep one skill named `cenacle`.
+- Adding a new headless harness must require only configuration changes.
+  Define launch and resume commands, input formatting, and output parsing
+  (including session ID extraction) in configuration. Keep the Rust CLI
+  generic so new harnesses work without recompiling Cenacle.
 - Support reviewer, planner, and implementer roles. Exclude all harnesses
   listed in `--from` for every role, even when an agent is named explicitly.
 - Use native headless plan mode for planners whenever available. Otherwise
