@@ -31,12 +31,21 @@ case "$*" in
         done ;;
 esac
 echo "internal progress" >&2
-case "$id" in
-    agy)
-        echo '{"event":"init"}'
+case "$id $*" in
+    "agy "*)
+        echo '{"event":"init","conversation_id":"agy-111"}'
         echo '{"event":"step_update","step_update":{"text_delta":"ignore"}}'
-        echo '{"event":"result","result":{"status":"SUCCESS","response":"agy reply"}}' ;;
-    claude) echo '{"type":"result","is_error":false,"result":"claude reply"}' ;;
-    codex|opencode) printf '%s reply' "$id" ;;
-    *) exit 2 ;;
+        echo '{"event":"result","result":{"status":"SUCCESS","response":"agy reply","conversation_id":"agy-111"}}' ;;
+    "claude "*--output-format*)
+        echo '{"type":"result","is_error":false,"result":"claude reply","session_id":"claude-111"}' ;;
+    "codex "*--json*)
+        echo '{"type":"thread.started","thread_id":"codex-111"}'
+        echo '{"type":"item.completed","item":{"type":"reasoning","text":"ignore"}}'
+        echo '{"type":"item.completed","item":{"type":"agent_message","text":"codex reply"}}'
+        echo '{"type":"turn.completed","usage":{"input_tokens":123}}' ;;
+    "opencode "*--format*)
+        echo '{"type":"step_start","sessionID":"opencode-111"}'
+        echo '{"type":"text","sessionID":"opencode-111","part":{"text":"opencode reply"}}'
+        echo '{"type":"step_finish","sessionID":"opencode-111"}' ;;
+    *) printf '%s reply' "$id" ;;
 esac

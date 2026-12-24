@@ -1,13 +1,14 @@
-//! Run the configured argv verbatim and adapt headless input and output.
-use std::fs;
+//! Run the configured argv verbatim and apply the selected input and output hooks.
+use std::collections::BTreeMap;
+use std::fs::File;
+use std::io::Write;
 
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
-use serde_json::{Value, json};
 use tokio::process::Command;
 
 use crate::config::{Agent, Invocation};
-use crate::process;
+use crate::{process, session};
 
 const CRITIQUE: &str = "You are an independent planner reviewing an existing plan. Critique only. \
     Do not rewrite the plan, implement steps, use tools, or change any files. \
@@ -26,40 +27,55 @@ pub struct Call {
     instructions: Option<String>,
     writes: bool,
     isolated: bool,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    review_files: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    input: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    output: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    resume: Option<String>,
+    #[serde(skip)]
+    resume_id: Option<String>,
 }
 
 impl Agent {
-    pub fn prepare(self, review_plan: bool) -> Result<Call> {
+    pub fn prepare(self, review_plan: bool, resume_id: Option<String>) -> Result<Call> {
         ensure!(
             !review_plan || !self.writes,
             "a plan review cannot use a writer"
         );
-        let (invocation, instructions) = if review_plan {
-            (
-                self.review_command.unwrap_or(self.command),
-                Some(CRITIQUE.to_owned()),
-            )
+        let resume = if review_plan { None } else { self.resume };
+        let invocation = if let Some(id) = &resume_id {
+            let template = resume
+                .as_deref()
+                .context("no session configured for this agent")?;
+            Invocation::resume(template, id)?
+        } else if review_plan {
+            self.review_command.unwrap_or(self.command)
         } else {
-            (self.command, self.instructions)
+            self.command
         };
         Ok(Call {
             harness: self.harness,
             invocation,
-            instructions,
+            instructions: if review_plan {
+                Some(CRITIQUE.to_owned())
+            } else {
+                self.instructions
+            },
             writes: self.writes,
             isolated: review_plan,
+            review_files: if review_plan {
+                self.review_files
+            } else {
+                BTreeMap::new()
+            },
+            input: self.input,
+            output: self.output,
+            resume,
+            resume_id,
         })
-    }
-}
-
-impl Invocation {
-    fn flag(&self, name: &str, value: &str) -> bool {
-        let args = &self.argv[1..];
-        args.windows(2)
-            .any(|pair| pair[0] == name && pair[1] == value)
-            || args
-                .iter()
-                .any(|arg| arg.split_once('=') == Some((name, value)))
     }
 }
 
@@ -68,7 +84,7 @@ impl Call {
         &self,
         brief: &str,
         cancelled: tokio::sync::watch::Receiver<bool>,
-    ) -> Result<String> {
+    ) -> Result<session::Reply> {
         let argv = &self.invocation.argv;
         let mut cmd = Command::new(&argv[0]);
         cmd.args(&argv[1..]);
@@ -84,65 +100,26 @@ impl Call {
                 .env_remove("GIT_DIR")
                 .env_remove("GIT_WORK_TREE")
                 .env_remove("GIT_INDEX_FILE");
-            if self.harness == "opencode" {
-                // OpenCode's plan agent otherwise permits edits to plan files.
-                let policy = json!({"policies": [
-                    {"action": "tool.use", "resource": "*", "effect": "deny"}
-                ]});
-                fs::write(dir.path().join("opencode.json"), policy.to_string())
-                    .context("writing temporary OpenCode review policy")?;
+            for (name, contents) in &self.review_files {
+                File::create_new(dir.path().join(name))?
+                    .write_all(contents.as_bytes())
+                    .with_context(|| format!("writing temporary {name}"))?;
             }
         }
         let prompt = match &self.instructions {
             Some(text) => format!(
-                "{text}\nDo not delegate or invoke council. Return your answer to the main agent.\nTask and context:\n{brief}"
+                "{text}\nDo not delegate or invoke Cenacle. Return your answer to the main agent.\nTask and context:\n{brief}"
             ),
             None => brief.to_owned(),
         };
-        let input =
-            if self.harness == "agy" && self.invocation.flag("--input-format", "stream-json") {
-                json!({"event":"user","message":{"content":prompt}}).to_string() + "\n"
-            } else {
-                prompt
-            };
+        let input = session::encode(self.input.as_deref(), prompt)?;
         let output = process::run(cmd, input, cancelled).await?;
-        let answer = match self.harness.as_str() {
-            "agy" if self.invocation.flag("--output-format", "stream-json") => agy_answer(&output)?,
-            "claude" if self.invocation.flag("--output-format", "json") => {
-                let result: Value = serde_json::from_str(&output).context("invalid Claude JSON")?;
-                ensure!(
-                    result["is_error"] != true,
-                    "Claude reported an error: {}",
-                    result["result"]
-                );
-                result["result"]
-                    .as_str()
-                    .context("missing Claude result")?
-                    .to_owned()
-            }
-            _ => output,
-        };
-        ensure!(!answer.trim().is_empty(), "empty answer");
-        Ok(answer)
+        session::decode(
+            self.output.as_deref(),
+            output,
+            self.resume_id.as_deref(),
+            self.resume.is_some(),
+            self.isolated,
+        )
     }
-}
-
-fn agy_answer(output: &str) -> Result<String> {
-    let line = output
-        .lines()
-        .rev()
-        .find(|l| !l.trim().is_empty())
-        .context("no agy events")?;
-    let event: Value = serde_json::from_str(line).context("invalid agy JSON")?;
-    ensure!(event["event"] == "result", "missing final agy result");
-    let result = &event["result"];
-    ensure!(
-        result["status"] == "SUCCESS",
-        "agy failed: {}",
-        result["error"]
-    );
-    Ok(result["response"]
-        .as_str()
-        .context("missing agy response")?
-        .to_owned())
 }

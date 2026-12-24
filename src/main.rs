@@ -1,7 +1,10 @@
 mod config;
 mod harness;
 mod jsonc;
+mod lua;
 mod process;
+mod session;
+mod yaml;
 
 use std::collections::BTreeMap;
 use std::io::{self, IsTerminal, Read};
@@ -25,7 +28,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Create the starter configuration in ~/.config/cenacle/config.jsonc
+    /// Create the starter configuration in ~/.config/cenacle/config.yaml
     Init,
     /// Ask matching agents in other harnesses and return their answers as JSON
     Council(Request),
@@ -48,6 +51,9 @@ struct Request {
     /// Narrow the selection to one named agent
     #[arg(long)]
     agent: Option<String>,
+    /// Continue only these named agents with their native IDs. Repeat for multiple agents
+    #[arg(long, value_name="NAME=ID", conflicts_with_all=["agent","review_plan"])]
+    resume: Vec<String>,
     /// Show the effective commands without reading stdin or launching agents
     #[arg(long)]
     dry_run: bool,
@@ -64,7 +70,8 @@ enum Outcome {
     },
     Ok {
         harness: String,
-        answer: String,
+        #[serde(flatten)]
+        reply: session::Reply,
     },
     Failed {
         harness: String,
@@ -134,11 +141,30 @@ async fn council(mut request: Request) -> Result<ExitCode> {
             excluded_harnesses.push(harness.clone());
         }
     }
+    let mut resumes = BTreeMap::new();
+    for pair in &request.resume {
+        let (name, id) = pair.split_once('=').context("--resume expects NAME=ID")?;
+        session::check_id(id)?;
+        ensure!(
+            resumes.insert(name.to_owned(), id.to_owned()).is_none(),
+            "duplicate --resume for {name:?}"
+        );
+    }
     // Validate every selected entry before starting any of them.
     let calls = Config::load()?
-        .select(kind, &excluded_harnesses, request.agent.as_deref())?
+        .select(
+            kind,
+            &excluded_harnesses,
+            request.agent.as_deref(),
+            &resumes,
+        )?
         .into_iter()
-        .map(|(name, agent)| Ok((name, agent.prepare(request.review_plan)?)))
+        .map(|(name, agent)| {
+            let call = agent
+                .prepare(request.review_plan, resumes.remove(&name))
+                .with_context(|| format!("preparing {kind}.{name}"))?;
+            Ok((name, call))
+        })
         .collect::<Result<Vec<_>>>()?;
     // Preserve the conventional role and task labels for existing consumers.
     let (role, task) = match kind {
@@ -167,9 +193,9 @@ async fn council(mut request: Request) -> Result<ExitCode> {
             let cancelled = cancel.subscribe();
             tasks.spawn(async move {
                 let outcome = match call.ask(&brief, cancelled).await {
-                    Ok(answer) => Outcome::Ok {
+                    Ok(reply) => Outcome::Ok {
                         harness: call.harness,
-                        answer,
+                        reply,
                     },
                     Err(e) => Outcome::Failed {
                         harness: call.harness,

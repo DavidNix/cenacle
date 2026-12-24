@@ -15,11 +15,12 @@ agent owns the conversation and synthesizes the results.
 - Creating a plan and reviewing an existing plan use the same planner role.
   Plan reviews are critique-only and run outside the checkout. Code reviews
   use the reviewer role.
-- Type names come from JSONC. The starter types are examples. Merge home and
+- Type names come from YAML. Reserve `harnesses` for shared definitions. Merge home and
   project entries by type and name. Run complete commands without injecting
-  flags. Keep the starter and the cenacle configuration reference in sync.
+  flags. Keep the YAML starter and the cenacle skill reference in sync.
 - Keep coordination to a single request and its responses. Persistent
-  orchestration state and execution graphs are out of scope.
+  orchestration state and execution graphs are out of scope. The parent
+  retains each native session ID and explicitly selects agents to resume.
 - Exercise the CLI end to end with local stand-ins for the harnesses. Default
   tests must run without paid calls, credentials, or network access.
 - Before handing off code, run `cargo fmt --check`, `cargo clippy --all-targets

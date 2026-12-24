@@ -8,9 +8,9 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::jsonc;
+use crate::{jsonc, lua::Vm, yaml};
 
-const BUILT_INS: [&str; 4] = ["codex", "claude", "agy", "opencode"];
+const STARTER: &str = include_str!("../skills/cenacle/assets/config.example.yaml");
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -19,6 +19,11 @@ struct Entry {
     harness: Option<String>,
     command: String,
     review_command: Option<String>,
+    resume: Option<String>,
+    input: Option<String>,
+    output: Option<String>,
+    #[serde(default)]
+    review_files: BTreeMap<String, String>,
     instructions: Option<String>,
     #[serde(default)]
     writes: bool,
@@ -41,6 +46,24 @@ impl Invocation {
         Ok(Self { command, argv })
     }
 
+    pub fn resume(template: &str, id: &str) -> Result<Self> {
+        // A validated ID has no shell syntax. A whole argument keeps it
+        // separate from options, executable names and other arguments.
+        crate::session::check_id(id)?;
+        let mut invocation = Self::parse(template.to_owned())?;
+        let slot = invocation.argv[1..]
+            .iter_mut()
+            .find(|arg| *arg == "{session_id}")
+            .context("resume requires a standalone {session_id} argument")?;
+        ensure!(
+            template.matches("{session_id}").count() == 1,
+            "resume requires exactly one {{session_id}}"
+        );
+        *slot = id.to_owned();
+        invocation.command = template.replace("{session_id}", id);
+        Ok(invocation)
+    }
+
     fn executable(&self) -> Result<&str> {
         Path::new(&self.argv[0])
             .file_name()
@@ -53,6 +76,10 @@ pub struct Agent {
     pub harness: String,
     pub command: Invocation,
     pub review_command: Option<Invocation>,
+    pub resume: Option<String>,
+    pub input: Option<String>,
+    pub output: Option<String>,
+    pub review_files: BTreeMap<String, String>,
     pub instructions: Option<String>,
     pub writes: bool,
 }
@@ -70,21 +97,46 @@ fn check_name(name: &str) -> Result<()> {
 }
 
 impl Entry {
-    fn resolve(self, key: Option<String>) -> Result<(String, Agent)> {
+    fn resolve(self, key: Option<String>, known: &BTreeSet<String>) -> Result<(String, Agent)> {
         ensure!(
             key.is_none() || self.name.is_none(),
             "use name only for list entries"
         );
         let command = Invocation::parse(self.command)?;
         let review_command = self.review_command.map(Invocation::parse).transpose()?;
+        for (kind, hook) in [("input", &self.input), ("output", &self.output)] {
+            if let Some(code) = hook {
+                Vm::compile(code).with_context(|| format!("invalid Lua {kind}"))?;
+            }
+        }
+        for filename in self.review_files.keys() {
+            ensure!(
+                Path::new(filename)
+                    .file_name()
+                    .is_some_and(|part| part == filename.as_str()),
+                "review_files requires a simple filename"
+            );
+        }
+        ensure!(
+            self.resume.is_none() || self.output.is_some(),
+            "resume requires a Lua output hook"
+        );
+        let resume = self
+            .resume
+            .as_deref()
+            .map(|cmd| Invocation::resume(cmd, "preview"))
+            .transpose()?;
         let executable = command.executable()?;
         let inferred = self.harness.is_none();
         let harness = self.harness.unwrap_or_else(|| executable.to_owned());
         check_name(&harness)?;
-        for invocation in std::iter::once(&command).chain(&review_command) {
+        for invocation in std::iter::once(&command)
+            .chain(&review_command)
+            .chain(&resume)
+        {
             let exe = invocation.executable()?;
             ensure!(
-                !BUILT_INS.contains(&exe) || exe == harness,
+                !known.contains(exe) || exe == harness,
                 "command uses {exe} but harness is {harness}"
             );
             ensure!(
@@ -100,6 +152,10 @@ impl Entry {
                 harness,
                 command,
                 review_command,
+                resume: self.resume,
+                input: self.input,
+                output: self.output,
+                review_files: self.review_files,
                 instructions: self.instructions,
                 writes: self.writes,
             },
@@ -112,19 +168,29 @@ type Group = BTreeMap<String, Agent>;
 #[derive(Default)]
 pub struct Config {
     groups: BTreeMap<String, Group>,
+    known: BTreeSet<String>,
 }
 
 fn home_file() -> Result<PathBuf> {
     let home = env::home_dir().context("cannot determine home directory")?;
-    Ok(home.join(".config/cenacle/config.jsonc"))
+    Ok(home.join(".config/cenacle/config.yaml"))
 }
 
 pub fn init() -> Result<()> {
     let path = home_file()?;
     fs::create_dir_all(path.parent().unwrap())?;
+    for ext in ["yml", "jsonc"] {
+        let existing = path.with_extension(ext);
+        ensure!(
+            !existing.try_exists()?,
+            "cannot create {} while {} exists",
+            path.display(),
+            existing.display()
+        );
+    }
     let mut file =
         File::create_new(&path).with_context(|| format!("cannot create {}", path.display()))?;
-    file.write_all(include_bytes!("../config.example.jsonc"))?;
+    file.write_all(STARTER.as_bytes())?;
     println!(
         "Created {}. Review the agent list before running council.",
         path.display()
@@ -135,10 +201,20 @@ pub fn init() -> Result<()> {
 impl Config {
     pub fn load() -> Result<Self> {
         let mut config = Self::default();
+        // A calling harness can be absent from the user's roster. Recognize
+        // the starter IDs for exclusions without enabling any participants.
+        let starter = yaml::parse(STARTER)?;
+        config.known.extend(
+            starter["harnesses"]
+                .as_object()
+                .context("invalid starter")?
+                .keys()
+                .cloned(),
+        );
         let mut found = config.apply(&home_file()?)?;
         let home = env::home_dir();
         for dir in env::current_dir()?.ancestors() {
-            if config.apply(&dir.join(".cenacle.jsonc"))? {
+            if config.apply(&dir.join(".cenacle.yaml"))? {
                 found = true;
                 break;
             }
@@ -148,15 +224,21 @@ impl Config {
         }
         ensure!(
             found,
-            "no configuration found. Run 'cenacle init' or create .cenacle.jsonc"
+            "no configuration found. Run 'cenacle init' or create .cenacle.yaml"
         );
         Ok(config)
     }
 
-    pub fn select(mut self, kind: &str, excluded: &[String], name: Option<&str>) -> Result<Group> {
+    pub fn select(
+        mut self,
+        kind: &str,
+        excluded: &[String],
+        name: Option<&str>,
+        resumes: &BTreeMap<String, String>,
+    ) -> Result<Group> {
         for id in excluded {
             ensure!(
-                BUILT_INS.contains(&id.as_str())
+                self.known.contains(id)
                     || self
                         .groups
                         .values()
@@ -174,8 +256,21 @@ impl Config {
             format!("unknown type {kind:?}. Configured types: {names}")
         })?;
         agents.retain(|key, agent| {
-            !excluded.contains(&agent.harness) && name.is_none_or(|wanted| key == wanted)
+            !excluded.contains(&agent.harness)
+                && name.is_none_or(|wanted| key == wanted)
+                && (resumes.is_empty() || resumes.contains_key(key))
         });
+        let mut sessions = BTreeSet::new();
+        for (key, id) in resumes {
+            let agent = agents
+                .get(key)
+                .with_context(|| format!("no eligible agent {key:?} to resume for {kind:?}"))?;
+            ensure!(
+                sessions.insert((&agent.harness, id)),
+                "duplicate session for {}",
+                agent.harness
+            );
+        }
         ensure!(
             !agents.is_empty(),
             "no eligible agents for {kind:?} after filtering by name and excluding {excluded:?}"
@@ -188,18 +283,45 @@ impl Config {
     }
 
     fn apply(&mut self, path: &Path) -> Result<bool> {
-        let content = match fs::read_to_string(path) {
-            Ok(text) => text,
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
-            Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
-        };
-        self.merge(&content)
-            .with_context(|| format!("invalid config {}", path.display()))?;
-        Ok(true)
+        for ext in ["yaml", "yml", "jsonc"] {
+            let file = path.with_extension(ext);
+            let content = match fs::read_to_string(&file) {
+                Ok(text) => text,
+                Err(e) if e.kind() == ErrorKind::NotFound => continue,
+                Err(e) => return Err(e).with_context(|| format!("reading {}", file.display())),
+            };
+            let parsed = if ext == "jsonc" {
+                jsonc::parse(&content)
+            } else {
+                yaml::parse(&content)
+            };
+            parsed
+                .and_then(|value| self.merge(value))
+                .with_context(|| format!("invalid config {}", file.display()))?;
+            return Ok(true);
+        }
+        Ok(false)
     }
 
-    fn merge(&mut self, content: &str) -> Result<()> {
-        let layer: BTreeMap<String, Value> = jsonc::parse(content)?;
+    fn merge(&mut self, value: Value) -> Result<()> {
+        let Value::Object(mut layer) = value else {
+            bail!("expected a configuration mapping");
+        };
+        // Anchors are expanded per document. Definitions alone never start agents.
+        if let Some(definitions) = layer.remove("harnesses") {
+            let Value::Object(defs) = definitions else {
+                bail!("expected a harnesses mapping");
+            };
+            for (id, value) in defs {
+                check_name(&id)?;
+                let entry: Entry = serde_json::from_value(value)
+                    .with_context(|| format!("invalid harness {id}"))?;
+                let (_, agent) = entry
+                    .resolve(Some(id.clone()), &self.known)
+                    .with_context(|| format!("invalid harness {id}"))?;
+                self.known.insert(agent.harness);
+            }
+        }
         for (kind, entries) in layer {
             check_name(&kind)?;
             let group = self.groups.entry(kind.clone()).or_default();
@@ -213,8 +335,9 @@ impl Config {
                             let context = || format!("invalid entry {kind}.{name}");
                             let item: Entry =
                                 serde_json::from_value(entry).with_context(context)?;
-                            let (_, agent) =
-                                item.resolve(Some(name.clone())).with_context(context)?;
+                            let (_, agent) = item
+                                .resolve(Some(name.clone()), &self.known)
+                                .with_context(context)?;
                             group.insert(name, agent);
                         }
                     }
@@ -224,7 +347,8 @@ impl Config {
                     for (index, entry) in list.into_iter().enumerate() {
                         let context = || format!("invalid entry {kind}[{index}]");
                         let item: Entry = serde_json::from_value(entry).with_context(context)?;
-                        let (name, agent) = item.resolve(None).with_context(context)?;
+                        let (name, agent) =
+                            item.resolve(None, &self.known).with_context(context)?;
                         ensure!(seen.insert(name.clone()), "duplicate agent {kind}.{name}");
                         group.insert(name, agent);
                     }
