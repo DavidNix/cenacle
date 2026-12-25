@@ -13,6 +13,19 @@ local env = {
   select = select, tonumber = tonumber, tostring = tostring, type = type,
   string = string, table = table,
 }
+-- Factories see the user's options before they turn into command strings.
+-- Their schemas belong in config, where new harnesses can supply their own.
+function env.check_options(opts, schema)
+  assert(type(opts) == "table", "expected an options table")
+  for name, value in pairs(opts) do
+    local expected = schema[name]
+    if not expected then error("unknown option " .. tostring(name), 2) end
+    if type(value) ~= expected then
+      error("option " .. name .. " must be a " .. expected, 2)
+    end
+  end
+end
+
 local function evaluate(source, path)
   local chunk, err = load(source, "@" .. path, "t", env)
   if not chunk then error(err, 0) end

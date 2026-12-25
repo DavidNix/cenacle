@@ -1586,3 +1586,25 @@ fn legacy_configs_require_explicit_migration_before_dispatch() {
         f.no_calls();
     }
 }
+
+#[test]
+fn documented_factories_reject_unknown_and_mistyped_options() {
+    let f = Fixture::new();
+    f.install_examples();
+    for id in HARNESSES {
+        for (opts, expected) in [
+            (r#"modle = "small""#, "unknown option modle"),
+            ("model = true", "option model must be a string"),
+            ("concurrency = false", "option concurrency must be a string"),
+        ] {
+            f.configure(&format!(
+                r#"
+                local create = require("harnesses.{id}")
+                return {{ review = {{ test = create {{ {opts} }} }} }}
+            "#
+            ));
+            rejects(f.council(&["--from", "outside", "--dry-run"], ""), expected);
+        }
+    }
+    f.no_calls();
+}

@@ -7,12 +7,19 @@ default. Use trusted model identifiers and verify flags with the installed
 CLI. Check both the initial and resumed argv after any change.
 Each factory accepts `concurrency = "exclusive"` or `"parallel"`. The
 Codex workspace-write and OpenCode build examples default to exclusive.
-The other examples default to parallel.
+The other examples default to parallel. Each factory calls
+`check_options(opts, schema)` before building its command. Keep the schema in
+sync when adding options. Use Lua assertions for supported values or model
+allowlists that you maintain locally.
 
 ## harnesses/codex.lua
 
 ```lua
 return function(opts)
+  check_options(opts, {
+    model = "string", effort = "string", sandbox = "string",
+    instructions = "string", concurrency = "string",
+  })
   local sandbox = opts.sandbox or "read-only"
   assert(sandbox == "read-only" or sandbox == "workspace-write")
   local flags = (opts.model and " --model " .. opts.model or "")
@@ -47,6 +54,7 @@ sandbox for planning. Keep the sandbox option before the resume subcommand.
 
 ```lua
 return function(opts)
+  check_options(opts, { model = "string", instructions = "string", concurrency = "string" })
   local base = "agy" .. (opts.model and " --model " .. opts.model or "")
     .. " --input-format stream-json --output-format stream-json --disable-slash-commands --mode plan"
   local policy = [[ --settings '{"permissions":{"deny":["write_file(*)","command(*)","execute_url(*)","mcp(*)"]}}']]
@@ -81,6 +89,10 @@ user event and emits a stream. The critique command adds deny rules.
 
 ```lua
 return function(opts)
+  check_options(opts, {
+    model = "string", agent = "string", standalone = "boolean",
+    instructions = "string", concurrency = "string",
+  })
   local mode = opts.agent or "plan"
   assert(mode == "plan" or mode == "build")
   local flags = " --format json" .. (opts.model and " --model '" .. opts.model .. "'" or "")
@@ -113,6 +125,7 @@ and policy support. The temporary policy denies tool use during plan critiques.
 
 ```lua
 return function(opts)
+  check_options(opts, { model = "string", instructions = "string", concurrency = "string" })
   local base = "claude --print --output-format json --permission-mode plan"
     .. (opts.model and " --model " .. opts.model or "")
   local command = base .. " --strict-mcp-config --tools Read,Glob,Grep"
@@ -143,6 +156,7 @@ as `harnesses/notes.lua` and use `require("harnesses.notes"){ model = "small" }`
 
 ```lua
 return function(opts)
+  check_options(opts, { model = "string", concurrency = "string" })
   local base = string.format("notes --read-only --json --model %s", opts.model)
   return {
     command = base .. " start",
