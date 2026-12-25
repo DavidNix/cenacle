@@ -16,7 +16,7 @@
    `.cenacle.lua` directly in the project root and skip `init`.
 4. Copy only the chosen recipes into `harnesses/<name>.lua` beside the
    configuration. Adapt them to the installed versions. Fill in the task
-   table, then preview it from the target project. Installing the skill
+   table, then run `cenacle validate` and preview it from the target project. Installing the skill
    leaves the user's personal config unchanged.
 
 ## Example config.lua
@@ -127,6 +127,48 @@ one turn. Other agents have independent VMs.
 - Configure stdout to emit a single JSON document or a stream of JSON values.
   Arrays are one-based in Lua. JSON null becomes nil. An empty returned table
   represents an object. Avoid sparse or mixed-key arrays.
+
+## Validate offline
+
+Run `cenacle validate` for the merged configuration or `cenacle validate
+--config FILE` for a standalone file. No `--from` or task selection is
+required. Read `diagnostics` on stdout. Each issue has a severity, code and
+message, with file, type, agent and field where available. Exit 1 means
+errors. Exit 0 can include warnings. Fix Lua evaluation errors first, then
+rerun to see any issues in the resulting entries.
+
+- The command checks the configured executables for launch, resume and
+  plan review without running them. Use absolute paths or executables on
+  PATH for critiques because they run in a temporary directory.
+- For a new factory, call `check_options(opts, { model = "string" })` with
+  the full set of accepted keys and Lua types. It rejects unknown options
+  and wrong types. Custom factories must opt in. Check allowed values
+  with assertions in the factory.
+- The validator passes `"Cenacle validation"` to each input function.
+  Give output hooks a nonempty `sample_events` array containing one
+  synthetic successful turn. The normal decoder must produce an answer
+  and, for resumable agents, a stable ID. Omitted samples produce an
+  `output_untested` warning. Live councils ignore the samples.
+
+```lua
+return {
+  research = {
+    helper = {
+      command = "my-agent start --json",
+      resume = "my-agent continue --json {session_id}",
+      output = function(event)
+        if event.id then return { session_id = event.id } end
+        if event.text then return { answer = event.text } end
+      end,
+      sample_events = { { id = "example-1" }, { text = "ok" } },
+    },
+  },
+}
+```
+
+Read `unchecked` for what still needs verification. Check the installed
+harness help and model list for supported flags and model IDs. Offline
+validation cannot confirm provider access or predict live output.
 
 ## Runtime and verification
 

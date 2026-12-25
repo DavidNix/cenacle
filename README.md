@@ -49,8 +49,9 @@ you want. For manual setup, start with the
    participants into `harnesses/`, or define commands inline. The skill
    includes examples for Codex, Antigravity, OpenCode and Claude Code.
    All harness names, model choices, flags and protocols live in config.
-3. Edit `config.lua` and preview the result with your actual caller.
-   For example, run `cenacle council --from codex --type plan --dry-run`.
+3. Edit `config.lua`, run `cenacle validate`, then preview the result with
+   your actual caller. For example, run
+   `cenacle council --from codex --type plan --dry-run`.
 
 With the Codex and Antigravity modules installed, a roster can look like this.
 
@@ -122,6 +123,37 @@ only that file and its adjacent modules. The harnesses keep their own account
 settings. Existing YAML and JSONC users should
 [migrate to Lua](skills/cenacle/references/create-config.md#migrating-yaml-or-jsonc).
 Discovery reports legacy files that have no Lua replacement.
+
+## Validate the configuration
+
+```sh
+cenacle validate
+cenacle validate --config /path/to/config.lua
+```
+
+Validation needs no caller, task or brief. It loads the same Lua files as
+`council`, validates entries and checks executable paths and permissions for
+the merged roster, including resume and plan critique commands. No harness
+process starts. The documented factories check names and types of options.
+For example, passing `modle` in place of `model` reports an unknown option.
+
+Cenacle calls input hooks with a test prompt and runs output hooks against
+optional `sample_events` using the normal session decoder. The
+[configuration guide](skills/cenacle/references/create-config.md) shows how
+to supply samples. Without them, validation warns that the output hook
+remains untested.
+
+Read JSON on stdout even on exit 1. The report includes `valid`, loaded
+`files`, agent names by task under `types`, `diagnostics` and `unchecked`.
+Diagnostics identify severity, code and message, plus the file, type, agent
+and field when available. Exit 0 permits warnings, including an empty
+starter roster. Exit 1 indicates errors. A Lua evaluation error can prevent
+a file from returning its entries. Fix that error and validate again.
+
+Validation cannot establish live model availability, authentication,
+harness flag support or actual response formats. Check installed CLI help
+and model listings separately. Use `council --dry-run` to verify a particular
+selection, including exclusions and exclusive agents.
 
 ## Run a council
 

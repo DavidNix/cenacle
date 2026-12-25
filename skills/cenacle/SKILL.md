@@ -21,9 +21,13 @@ from a trusted Cenacle checkout is `cargo install --locked --path .`.
    setup, create `.cenacle.lua` directly in the project root.
 3. Write only the chosen modules and entries. Follow the guide to configure
    both launch and resume commands, input/output functions and exclusions.
-4. Preview each configured task from the target project with the actual
-   caller. Verify recipients, arguments and permissions. For setup-only
-   requests, report paths and preview results, then stop.
+4. Run `cenacle validate` from the target project. Read the JSON diagnostics
+   on both success and failure. Resolve errors, review warnings and verify
+   the installed flags and models separately. No harness launches during
+   validation.
+5. Preview each configured task with the actual caller. Verify recipients,
+   arguments and permissions. For setup-only requests, report paths,
+   validation and preview results, then stop.
 
 ## Run a council
 
