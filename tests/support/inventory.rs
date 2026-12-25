@@ -219,6 +219,26 @@ impl Inventory {
         child.wait_with_output().unwrap()
     }
 
+    pub fn preview_panel(&self) {
+        for args in [
+            &["--type", "plan"][..],
+            &["--type", "review"],
+            &["--review-plan"],
+            &["--type", "build"],
+        ] {
+            let expected = if args.contains(&"build") {
+                &["codex"][..]
+            } else {
+                &PANEL
+            };
+            let entries = self.preview(args, expected);
+            println!(
+                "{args:?} {}",
+                serde_json::to_string_pretty(&entries).unwrap()
+            );
+        }
+    }
+
     pub fn excluded(&self) {
         let args = ["--type", "plan", "--agent", "agy", "--dry-run"];
         let out = self.invoke("inventory-test,agy,codex", &args, "");
@@ -250,7 +270,7 @@ impl Inventory {
         report["agents"].take()
     }
 
-    fn preview(&self, args: &[&str], expected: &[&str]) {
+    fn preview(&self, args: &[&str], expected: &[&str]) -> Value {
         let mut preview = args.to_vec();
         preview.push("--dry-run");
         let agents = self.run(&preview, expected, "");
@@ -271,6 +291,7 @@ impl Inventory {
             }
             assert_eq!(reply["writes"], args.contains(&"build"));
         }
+        agents
     }
 
     pub fn call(&self, args: &[&str], expected: &[&str], prompt: &str) -> Value {

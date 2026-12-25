@@ -114,6 +114,11 @@ fn build_fix(live: bool) {
 }
 
 #[test]
+fn preview_panel() {
+    Inventory::new(false).preview_panel();
+}
+
+#[test]
 fn offline_inventory_planning() {
     planning(false, 4);
 }
