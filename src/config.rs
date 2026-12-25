@@ -13,6 +13,14 @@ use crate::lua::{Hooks, Program};
 
 const STARTER: &str = include_str!("starter.lua");
 
+#[derive(Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Concurrency {
+    #[default]
+    Parallel,
+    Exclusive,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Entry {
@@ -29,7 +37,7 @@ struct Entry {
     review_files: BTreeMap<String, String>,
     instructions: Option<String>,
     #[serde(default)]
-    writes: bool,
+    concurrency: Concurrency,
 }
 
 #[derive(Serialize)]
@@ -86,7 +94,7 @@ pub struct Agent {
     pub hooks: Option<Hooks>,
     pub review_files: BTreeMap<String, String>,
     pub instructions: Option<String>,
-    pub writes: bool,
+    pub concurrency: Concurrency,
 }
 
 fn check_name(name: &str) -> Result<()> {
@@ -162,7 +170,7 @@ impl Entry {
                 output: self.output,
                 review_files: self.review_files,
                 instructions: self.instructions,
-                writes: self.writes,
+                concurrency: self.concurrency,
             },
         ))
     }
@@ -348,10 +356,20 @@ impl Config {
             !agents.is_empty(),
             "no eligible agents for {kind:?} after filtering by name and excluding {excluded:?}"
         );
-        ensure!(
-            agents.len() == 1 || !agents.values().any(|agent| agent.writes),
-            "multiple agents match a request with write access. Choose one with --agent NAME"
-        );
+        if agents.len() > 1
+            && let Some((name, _)) = agents
+                .iter()
+                .find(|(_, agent)| agent.concurrency == Concurrency::Exclusive)
+        {
+            let hint = if resumes.is_empty() {
+                "choose one with --agent NAME"
+            } else {
+                "resume that agent separately"
+            };
+            bail!(
+                "multiple agents selected but {kind}.{name} requires exclusive access to this council. {hint}"
+            );
+        }
         Ok(agents)
     }
 
@@ -392,6 +410,10 @@ impl Config {
             check_name(kind)?;
             let group = self.groups.entry(kind.clone()).or_default();
             let resolve = |key: Value, value: &Value| -> Result<(String, Agent)> {
+                ensure!(
+                    value.get("writes").is_none(),
+                    "replace writes = true with concurrency = \"exclusive\" and omit writes = false"
+                );
                 let item: Entry = serde_json::from_value(value.clone())?;
                 item.resolve(kind, key, program)
             };

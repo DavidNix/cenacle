@@ -5,6 +5,9 @@ Each module returns a Lua function. Calling it with an options table produces
 one complete agent entry. The examples use read-only or planning modes by
 default. Use trusted model identifiers and verify flags with the installed
 CLI. Check both the initial and resumed argv after any change.
+Each factory accepts `concurrency = "exclusive"` or `"parallel"`. The
+Codex workspace-write and OpenCode build examples default to exclusive.
+The other examples default to parallel.
 
 ## harnesses/codex.lua
 
@@ -20,7 +23,7 @@ return function(opts)
     resume = base .. " resume" .. flags .. " --json {session_id} -",
     review_command = "codex exec" .. flags
       .. " --ephemeral --json --color never --sandbox read-only --skip-git-repo-check -",
-    writes = sandbox == "workspace-write",
+    concurrency = opts.concurrency or (sandbox == "workspace-write" and "exclusive" or "parallel"),
     instructions = opts.instructions,
     output = function(event)
       if event.type == "thread.started" then
@@ -51,6 +54,7 @@ return function(opts)
     command = base,
     resume = base .. " --conversation {session_id}",
     review_command = base .. policy,
+    concurrency = opts.concurrency,
     instructions = opts.instructions,
     input = function(prompt)
       return { event = "user", message = { content = prompt } }
@@ -88,7 +92,7 @@ return function(opts)
     review_files = {
       ["opencode.json"] = [[{"policies":[{"action":"tool.use","resource":"*","effect":"deny"}]}]],
     },
-    writes = mode == "build",
+    concurrency = opts.concurrency or (mode == "build" and "exclusive" or "parallel"),
     instructions = opts.instructions,
     output = function(event)
       if event.type == "error" then
@@ -114,6 +118,7 @@ return function(opts)
   local command = base .. " --strict-mcp-config --tools Read,Glob,Grep"
   return {
     command = command,
+    concurrency = opts.concurrency,
     resume = command .. " --resume {session_id}",
     review_command = base .. " --no-session-persistence --strict-mcp-config --tools ''",
     instructions = opts.instructions,
@@ -141,6 +146,7 @@ return function(opts)
   local base = string.format("notes --read-only --json --model %s", opts.model)
   return {
     command = base .. " start",
+    concurrency = opts.concurrency,
     resume = base .. " reopen {session_id}",
     input = function(prompt) return { question = prompt } end,
     output = function(event)

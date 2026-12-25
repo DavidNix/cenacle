@@ -88,8 +88,15 @@ adjacent modules are visible.
   the underlying harness ID. `--from` excludes both the declared ID and
   executable names across the entry's commands, even with `--agent`.
 - `instructions` optionally prefixes the brief. Keep planning and review
-  read-only. Use native headless plan mode when available. Mark every
-  writer with `writes = true`. A writer must run alone.
+  read-only. Use native headless plan mode when available.
+- `concurrency` defaults to `"parallel"`. Set `concurrency = "exclusive"` on
+  any agent that needs to run alone, including a checkout editor or a
+  read-only tool with a shared resource. If multiple agents remain after
+  filtering and any is exclusive, Cenacle rejects the entire request.
+  Use `--agent NAME` or one `--resume NAME=ID`. Separate CLI invocations
+  are independent. Concurrency never changes harness permissions.
+  Replace legacy `writes = true` with `concurrency = "exclusive"` and
+  remove `writes = false`.
 - `resume` is a complete command with exactly one standalone `{session_id}`
   argument. Match the model, permissions and output protocol of `command`.
   Keep session storage enabled. Never guess the latest ID.
@@ -145,7 +152,7 @@ cenacle council --from codex --type build --agent opencode --dry-run
 ```
 
 Check the recipients, argv, instructions, scratch files, hook flags and
-writer status. Inspect the functions in the config or module source.
+concurrency. Inspect the functions in the config or module source.
 Preview evaluates the roster without invoking the configured hooks or
 launching a harness. The selected commands can run arbitrary programs on
 a real call. Check new protocols against a local stand-in first.

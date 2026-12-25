@@ -73,8 +73,28 @@ command and any protocol hooks in Lua. For a plain-text program,
 `return { review = { localcheck = { command = "my-agent --read-only" } } }`
 works on its own. Cenacle splits POSIX-quoted words into arguments and launches
 the program directly. Shell operators and environment variables stay literal.
-Set `writes = true` for agents that can edit the checkout. Writers run alone.
-Permissions come from the command itself.
+
+### Concurrency
+
+Agents default to `concurrency = "parallel"`. Set `concurrency = "exclusive"`
+for any agent that must run alone, such as a checkout editor or a read-only
+scanner that needs sole access to a shared index.
+
+```lua
+return {
+  audit = {
+    scanner = { command = "scanner --read-only", concurrency = "exclusive" },
+    reviewer = { command = "reviewer --print" },
+  },
+}
+```
+
+After applying exclusions and selections, Cenacle rejects a group containing
+an exclusive agent and any other agent before launching either. Select one
+with `--agent scanner` or resume it separately. This applies within a single
+council. Separate CLI invocations have no shared lock. Permissions come
+from the command itself. In existing configurations replace `writes = true`
+with `concurrency = "exclusive"` and remove `writes = false`.
 
 By default Cenacle sends the prompt on stdin and returns stdout as text.
 Optional `input(prompt)` and `output(event)` functions handle structured
@@ -108,7 +128,7 @@ Discovery reports legacy files that have no Lua replacement.
 **Treat project configurations as executable code.** A project can change the
 commands and recipients. Preview evaluates the configuration in a restricted
 Lua VM without starting processes or calling the selected input and output
-functions. Inspect `argv`, hook flags, instructions and writer status. Read
+functions. Inspect `argv`, hook flags, instructions and concurrency. Read
 the actual functions in the source. Preview cannot verify authentication,
 installation or whether a command honors its permissions.
 Live calls can consume quota and send project material to external providers.
@@ -160,7 +180,7 @@ cenacle council --from codex --type plan \
 Each `--resume NAME=ID` selects one configured agent. Repeat it to continue
 several conversations in parallel. Only those names run. Keep the same
 project, type and account. The complete `resume` command must contain exactly
-one standalone `{session_id}` argument. Exclusions and writer checks still
+one standalone `{session_id}` argument. Exclusions and concurrency checks still
 apply. Unknown names, unavailable resume commands and invalid IDs fail
 before dispatch. Missing or changed IDs in a resumable response fail that
 agent. A harness may create a new conversation for an unknown ID, so use
@@ -173,7 +193,8 @@ instead of the drafting instructions. Include the full plan and necessary
 evidence in the brief. Each agent runs outside the checkout in its own
 temporary directory. If present, `review_command` is the complete invocation
 for that mode. Otherwise the same `command` runs. Critiques always start
-fresh. They reject writers and `--resume` and omit session IDs.
+fresh. They reject `--resume` and omit session IDs. Keep the selected command
+read-only, including for an exclusive planner.
 
 The example configuration uses native plan modes and the [Codex read-only sandbox](https://developers.openai.com/codex/noninteractive/).
 The critique commands disable Claude tools, apply [Antigravity deny rules](https://antigravity.google/docs/permissions/?tab=cli),
@@ -258,7 +279,7 @@ needed CLIs. The live suite uses just three model selections.
 
 The Rust driver is the caller, identified as `inventory-test`. The suite
 uses `--config` so personal Cenacle settings cannot add recipients. Every
-run previews the selected harnesses, models and write permissions before
+run previews the selected harnesses, models, sandbox and concurrency before
 dispatch. Start with one scenario. Only the build scenario edits a checkout.
 
 ```sh

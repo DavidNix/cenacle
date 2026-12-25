@@ -547,6 +547,7 @@ fn planners_start_together_and_take_one_argument_briefs() {
         },
         two = {
             command = "claude --print --permission-mode plan --output-format json --model barrier",
+            concurrency = "parallel",
             instructions = "You are an independent planner.",
         },
     },
@@ -591,7 +592,7 @@ fn implementers_require_a_single_target_and_get_native_edit_modes() {
         ),
         ("opencode", "opencode run --agent build", "build"),
     ] {
-        f.configure(&format!(r#"return {{ build = {{ chosen = {{ command = {command:?}, writes = true, instructions = "You are an implementer." }} }} }}"#));
+        f.configure(&format!(r#"return {{ build = {{ chosen = {{ command = {command:?}, concurrency = "exclusive", instructions = "You are an implementer." }} }} }}"#));
         let caller = if id == "codex" { "agy" } else { "codex" };
         let result = report(
             f.council(
@@ -813,30 +814,104 @@ fn merge_is_scoped_to_the_type_and_replaces_whole_invocations() {
         json!(["claude", "--print"])
     );
     assert_eq!(preview("qa")["agents"]["claude"]["command"], "claude -p");
-    assert_eq!(preview("build")["agents"]["opencode"]["writes"], true);
+    assert_eq!(
+        preview("build")["agents"]["opencode"]["concurrency"],
+        "exclusive"
+    );
     f.no_calls();
 }
 
 #[test]
-fn arbitrary_writing_types_are_single_agent_and_cannot_review_a_plan() {
+fn exclusive_agent_must_run_alone_after_selection_in_any_task_type() {
     let f = Fixture::new();
     f.configure(
         r#"return {
-    fix = {
-        one = { command = "codex exec", writes = true },
-        two = { command = "opencode run", writes = true },
+    audit = {
+        scanner = { command = "codex exec --sandbox read-only", concurrency = "exclusive" },
+        other = { command = "claude --print" },
     },
-    plan = { one = { command = "codex exec", writes = true } },
 }"#,
     );
-    rejects(
-        f.council(&["--from", "agy", "--type", "fix", "work"], ""),
-        "multiple agents",
+    for tail in ["--dry-run", "work"] {
+        rejects(
+            f.council(&["--from", "agy", "--type", "audit", tail], ""),
+            "scanner",
+        );
+    }
+    f.no_calls();
+    let single = report(
+        f.council(
+            &[
+                "--from",
+                "agy",
+                "--type",
+                "audit",
+                "--agent",
+                "scanner",
+                "--dry-run",
+            ],
+            "",
+        ),
+        0,
     );
-    rejects(
-        f.council(&["--from", "agy", "--review-plan", "work"], ""),
-        "cannot use a writer",
+    let scanner = &single["agents"]["scanner"];
+    assert_eq!(scanner["concurrency"], "exclusive");
+    assert!(scanner.get("writes").is_none());
+    let other = report(
+        f.council(&["--from", "agy,codex", "--type", "audit", "--dry-run"], ""),
+        0,
     );
+    assert_eq!(other["agents"]["other"]["concurrency"], "parallel");
+    let run = report(
+        f.council(&["--from", "claude", "--type", "audit", "work"], ""),
+        0,
+    );
+    assert_eq!(run["agents"]["scanner"]["status"], "ok");
+    assert_eq!(f.recorded("codex", "stdin"), "work");
+}
+
+#[test]
+fn exclusive_planner_can_critique_with_read_only_settings_in_isolation() {
+    let f = Fixture::new();
+    f.install_examples();
+    f.configure(
+        r#"
+        local codex = require("harnesses.codex")
+        return { plan = { analyst = codex { concurrency = "exclusive" } } }
+    "#,
+    );
+    let args = ["--from", "agy", "--review-plan", "--agent", "analyst"];
+    let preview = report(f.council(&[&args[..], &["--dry-run"]].concat(), ""), 0);
+    let agent = &preview["agents"]["analyst"];
+    assert_eq!(agent["concurrency"], "exclusive");
+    assert_eq!(agent["isolated"], true);
+    assert!(agent.get("resume").is_none());
+    let reply = report(f.council(&args, "Plan to critique"), 0);
+    assert!(reply["agents"]["analyst"].get("session_id").is_none());
+    assert!(f.recorded("codex", "args").contains("--sandbox\nread-only"));
+    assert!(f.recorded("codex", "stdin").contains("Critique only"));
+    assert!(!PathBuf::from(f.recorded("codex", "cwd").trim()).exists());
+}
+
+#[test]
+fn invalid_concurrency_and_obsolete_writes_are_rejected_before_dispatch() {
+    let f = Fixture::new();
+    for field in [
+        r#"concurrency = "sometimes""#,
+        "concurrency = true",
+        "writes = true",
+    ] {
+        f.configure(&format!(
+            r#"return {{review = {{
+            good = {{command = "codex"}},
+            bad = {{command = "claude", {field}}}
+        }} }}"#
+        ));
+        rejects(
+            f.council(&["--from", "agy", "--agent", "good", "go"], ""),
+            "invalid entry review.bad",
+        );
+    }
     f.no_calls();
 }
 

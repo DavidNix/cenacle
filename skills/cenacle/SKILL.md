@@ -50,7 +50,8 @@ from a trusted Cenacle checkout is `cargo install --locked --path .`.
    the plan's steps, or turn the review into a replacement plan.
 3. Preview with `cenacle council --from codex --review-plan --dry-run`,
    replacing the example caller and action. Inspect each resolved `argv`,
-   hook flags, instructions, recipients and write permissions. Inspect the
+   hook flags, instructions, recipients, concurrency and permissions. Run an
+   exclusive agent alone, regardless of the task type. Inspect the
    Lua functions in the source files. Project overrides can run arbitrary
    programs. Use only trusted commands appropriate to the user's request.
    Do not share secrets or send material outside the authorized

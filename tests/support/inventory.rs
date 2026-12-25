@@ -289,7 +289,22 @@ impl Inventory {
             if *name == "codex" {
                 assert!(argv.windows(2).any(|a| a[0] == "--effort" && a[1] == "low"));
             }
-            assert_eq!(reply["writes"], args.contains(&"build"));
+            let building = args.contains(&"build");
+            assert_eq!(
+                reply["concurrency"],
+                if building { "exclusive" } else { "parallel" }
+            );
+            if *name == "codex" {
+                let sandbox = if building {
+                    "workspace-write"
+                } else {
+                    "read-only"
+                };
+                assert!(
+                    argv.windows(2)
+                        .any(|a| a[0] == "--sandbox" && a[1] == sandbox)
+                );
+            }
         }
         agents
     }

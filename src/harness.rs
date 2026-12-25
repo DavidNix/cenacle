@@ -3,11 +3,11 @@ use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::Write;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use serde::Serialize;
 use tokio::process::Command;
 
-use crate::config::{Agent, Invocation};
+use crate::config::{Agent, Concurrency, Invocation};
 use crate::{lua::Vm, process, session};
 
 const CRITIQUE: &str = "You are an independent planner reviewing an existing plan. Critique only. \
@@ -25,7 +25,7 @@ pub struct Call {
     pub invocation: Invocation,
     #[serde(skip_serializing_if = "Option::is_none")]
     instructions: Option<String>,
-    writes: bool,
+    concurrency: Concurrency,
     isolated: bool,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     review_files: BTreeMap<String, String>,
@@ -41,10 +41,6 @@ pub struct Call {
 
 impl Agent {
     pub fn prepare(self, review_plan: bool, resume_id: Option<String>) -> Result<Call> {
-        ensure!(
-            !review_plan || !self.writes,
-            "a plan review cannot use a writer"
-        );
         let resume = if review_plan { None } else { self.resume };
         let invocation = if let Some(id) = &resume_id {
             let template = resume
@@ -64,7 +60,7 @@ impl Agent {
             } else {
                 self.instructions
             },
-            writes: self.writes,
+            concurrency: self.concurrency,
             isolated: review_plan,
             review_files: if review_plan {
                 self.review_files
