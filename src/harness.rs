@@ -8,7 +8,7 @@ use serde::Serialize;
 use tokio::process::Command;
 
 use crate::config::{Agent, Invocation};
-use crate::{process, session};
+use crate::{lua::Vm, process, session};
 
 const CRITIQUE: &str = "You are an independent planner reviewing an existing plan. Critique only. \
     Do not rewrite the plan, implement steps, use tools, or change any files. \
@@ -29,10 +29,10 @@ pub struct Call {
     isolated: bool,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     review_files: BTreeMap<String, String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    input: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    output: Option<String>,
+    input: bool,
+    output: bool,
+    #[serde(skip)]
+    hooks: Option<Vm>,
     #[serde(skip_serializing_if = "Option::is_none")]
     resume: Option<String>,
     #[serde(skip)]
@@ -71,6 +71,7 @@ impl Agent {
             } else {
                 BTreeMap::new()
             },
+            hooks: self.hooks.map(|h| h.open()).transpose()?,
             input: self.input,
             output: self.output,
             resume,
@@ -81,7 +82,7 @@ impl Agent {
 
 impl Call {
     pub async fn ask(
-        &self,
+        &mut self,
         brief: &str,
         cancelled: tokio::sync::watch::Receiver<bool>,
     ) -> Result<session::Reply> {
@@ -112,10 +113,10 @@ impl Call {
             ),
             None => brief.to_owned(),
         };
-        let input = session::encode(self.input.as_deref(), prompt)?;
+        let input = session::encode(self.hooks.as_mut().filter(|_| self.input), prompt)?;
         let output = process::run(cmd, input, cancelled).await?;
         session::decode(
-            self.output.as_deref(),
+            self.hooks.as_mut().filter(|_| self.output),
             output,
             self.resume_id.as_deref(),
             self.resume.is_some(),

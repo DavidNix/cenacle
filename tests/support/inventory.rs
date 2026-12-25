@@ -13,7 +13,8 @@ use tempfile::TempDir;
 pub const PANEL: [&str; 3] = ["agy", "codex", "opencode"];
 const DRIVER: &str = "inventory-test";
 const SOURCE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/inventory");
-const CONFIG: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/live.yaml");
+#[path = "recipes.rs"]
+mod recipes;
 const ORACLE: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/tests/fixtures/inventory/regression.test.js"
@@ -72,6 +73,8 @@ pub struct Inventory {
 impl Inventory {
     pub fn new(live: bool) -> Self {
         let root = tempfile::tempdir().unwrap();
+        recipes::install(root.path(), &PANEL);
+        fs::write(root.path().join("live.lua"), include_str!("../live.lua")).unwrap();
         let repo = root.path().join("inventory");
         fs::create_dir(&repo).unwrap();
         let repo = repo.canonicalize().unwrap();
@@ -198,7 +201,9 @@ impl Inventory {
             .env_remove("GIT_DIR")
             .env_remove("GIT_WORK_TREE")
             .env_remove("GIT_INDEX_FILE")
-            .args(["council", "--config", CONFIG, "--from", from])
+            .args(["council", "--config"])
+            .arg(self.root.path().join("live.lua"))
+            .args(["--from", from])
             .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

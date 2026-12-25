@@ -10,6 +10,9 @@ use std::process::{Command, Output, Stdio};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
+#[path = "support/recipes.rs"]
+mod recipes;
+
 const HARNESSES: [&str; 4] = ["codex", "claude", "agy", "opencode"];
 
 struct Fixture {
@@ -45,12 +48,17 @@ impl Fixture {
         assert!(result.status.success(), "{result:?}");
     }
 
-    fn configure(&self, config: &str) {
-        fs::write(self.project.join(".cenacle.jsonc"), config).unwrap();
+    fn install_examples(&self) {
+        self.init();
+        let dir = self.home.path().join(".config/cenacle");
+        recipes::install(&dir, &HARNESSES);
+        let reference = include_str!("../skills/cenacle/references/create-config.md");
+        let roster = recipes::code_after(reference, "## Example config.lua");
+        fs::write(dir.join("config.lua"), roster).unwrap();
     }
 
-    fn yaml(&self, config: &str) {
-        fs::write(self.project.join(".cenacle.yaml"), config).unwrap();
+    fn configure(&self, config: &str) {
+        fs::write(self.project.join(".cenacle.lua"), config).unwrap();
     }
 
     fn recorded(&self, id: &str, kind: &str) -> String {
@@ -99,25 +107,27 @@ fn rejects(out: Output, message: &str) {
 }
 
 #[test]
-fn init_creates_a_previewable_starter_and_never_overwrites_the_user_file() {
+fn init_is_harness_neutral_and_never_overwrites_the_user_file() {
     let f = Fixture::new();
-    let path = f.home.path().join(".config/cenacle/config.yaml");
-    assert!(!path.exists());
-    rejects(f.council(&["--from", "codex"], ""), "cenacle init");
+    let dir = f.home.path().join(".config/cenacle");
+    let path = dir.join("config.lua");
+    rejects(f.council(&["--from", "outside"], ""), "cenacle init");
     f.init();
-    assert_eq!(
-        fs::read(&path).unwrap(),
-        include_bytes!("../config.example.yaml")
-    );
-    let preview = report(
-        f.council(&["--from", "codex", "--type", "review", "--dry-run"], ""),
-        0,
-    );
-    assert_eq!(preview["agents"].as_object().unwrap().len(), 3);
-    f.no_calls();
-    fs::write(&path, "{}").unwrap();
+    let source = fs::read_to_string(&path).unwrap();
+    for name in HARNESSES {
+        assert!(!source.contains(name));
+    }
+    assert_eq!(fs::read_dir(dir.join("harnesses")).unwrap().count(), 0);
+    for kind in ["plan", "build", "review"] {
+        rejects(
+            f.council(&["--from", "outside", "--type", kind, "--dry-run"], ""),
+            "no eligible",
+        );
+    }
+    fs::write(&path, "return {}").unwrap();
     rejects(f.command().arg("init").output().unwrap(), "cannot create");
-    assert_eq!(fs::read_to_string(path).unwrap(), "{}");
+    assert_eq!(fs::read_to_string(path).unwrap(), "return {}");
+    f.no_calls();
 }
 
 #[test]
@@ -127,8 +137,8 @@ fn multiple_callers_exclude_every_matching_agent_and_preserve_the_brief() {
         &["--from", "claude", "--from", "codex,claude", "Review this"],
     ] {
         let f = Fixture::new();
-        f.init();
-        f.configure(r#"{"review":{"other":{"command":"codex exec --model other"}}}"#);
+        f.install_examples();
+        f.configure(r#"return { review = { other = { command = "codex exec --model other" } } }"#);
         let result = report(f.council(args, ""), 0);
         assert_eq!(result["from"], "claude");
         assert_eq!(result["excluded_harnesses"], json!(["claude", "codex"]));
@@ -144,7 +154,7 @@ fn multiple_callers_exclude_every_matching_agent_and_preserve_the_brief() {
 #[test]
 fn multi_harness_environment_and_explicit_override_work_in_preview() {
     let f = Fixture::new();
-    f.init();
+    f.install_examples();
     let mut cmd = f.command();
     cmd.env("CENACLE_FROM", "codex,claude,agy")
         .args(["council", "--dry-run"]);
@@ -160,9 +170,9 @@ fn multi_harness_environment_and_explicit_override_work_in_preview() {
 #[test]
 fn multiple_exclusions_fail_safely_for_invalid_and_empty_panels() {
     let f = Fixture::new();
-    f.init();
+    f.install_examples();
     rejects(
-        f.council(&["--from", "codex,unknown", "Review"], ""),
+        f.council(&["--from", "codex,bad id", "Review"], ""),
         "invalid value",
     );
     rejects(
@@ -183,7 +193,7 @@ fn multiple_exclusions_fail_safely_for_invalid_and_empty_panels() {
 fn each_caller_gets_three_independent_code_reviews_with_the_same_multiline_diff() {
     for caller in HARNESSES {
         let f = Fixture::new();
-        f.init();
+        f.install_examples();
         let brief = "Adversarial review\n+ try 'quotes' $(touch injected) 💡\n";
         let result = report(f.council(&["--from", caller, "-"], brief), 0);
         assert_eq!(result["task"], "review_code");
@@ -233,7 +243,6 @@ fn each_caller_gets_three_independent_code_reviews_with_the_same_multiline_diff(
                 }
             };
             assert!(!args.contains("Adversarial"));
-            assert!(prompt.contains("adversarial reviewer"));
             assert!(prompt.contains("Review the code or diff"));
             assert!(prompt.contains("Do not edit"));
             assert!(prompt.ends_with(brief));
@@ -245,19 +254,20 @@ fn each_caller_gets_three_independent_code_reviews_with_the_same_multiline_diff(
 #[test]
 fn project_override_replaces_by_name_removes_and_adds_without_losing_other_agents() {
     let f = Fixture::new();
-    f.init();
+    f.install_examples();
     f.configure(
-        r#"{
-        // project policy
-        "review": {
-            "claude": { "command": "claude --print --output-format json --model 'team model'",
-                "output": "return {answer=event.result}",
-                "instructions": "Check https://localhost/*x*/" },
-            "agy": null,
-            "second-codex": {"command":"codex exec --model different"},
+        r#"return {
+    review = {
+        claude = {
+            command = "claude --print --output-format json --model 'team model'",
+            output = function(event) return {answer=event.result} end,
+            instructions = "Check https://localhost/*x*/",
         },
-        "plan": {"new": {"command":"agy --mode plan"}},
-    }"#,
+        agy = false,
+        ["second-codex"] = { command = "codex exec --model different" },
+    },
+    plan = { new = { command = "agy --mode plan" } },
+}"#,
     );
     let result = report(f.council(&["--from", "codex", "Check this"], ""), 0);
     assert_eq!(result["type"], "review");
@@ -280,11 +290,11 @@ fn project_override_replaces_by_name_removes_and_adds_without_losing_other_agent
 #[test]
 fn preview_uses_environment_and_nearest_config_without_launching_anything() {
     let f = Fixture::new();
-    f.init();
+    f.install_examples();
     f.configure("invalid parent config");
     fs::write(
-        f.project.join("src/.cenacle.jsonc"),
-        r#"{"plan":{"claude":null}}"#,
+        f.project.join("src/.cenacle.lua"),
+        r#"return { plan = { claude = false } }"#,
     )
     .unwrap();
     let result = report(
@@ -304,19 +314,22 @@ fn preview_uses_environment_and_nearest_config_without_launching_anything() {
 #[test]
 fn git_boundary_blocks_parent_project_config() {
     let f = Fixture::new();
-    f.init();
+    f.install_examples();
     fs::write(f.project.join(".git"), "gitdir: elsewhere").unwrap();
-    fs::write(f.home.path().join(".cenacle.jsonc"), "invalid").unwrap();
+    fs::write(f.home.path().join(".cenacle.lua"), "invalid").unwrap();
     report(f.council(&["--from", "agy", "--dry-run"], ""), 0);
     f.no_calls();
 }
 
 #[test]
-fn rejects_unknown_caller_empty_brief_wrong_role_recursion_and_self_selection() {
+fn rejects_malformed_caller_empty_brief_wrong_role_recursion_and_self_selection() {
     let f = Fixture::new();
-    f.init();
+    f.install_examples();
     rejects(f.council(&[], ""), "--from");
-    rejects(f.council(&["--from", "other"], ""), "invalid value");
+    rejects(
+        f.council(&["--from", "invalid/caller"], ""),
+        "invalid value",
+    );
     rejects(f.council(&["--from", "codex"], "   "), "empty");
     for name in ["codex", "claude-plan", "unknown"] {
         rejects(
@@ -338,23 +351,23 @@ fn rejects_unknown_caller_empty_brief_wrong_role_recursion_and_self_selection() 
 #[test]
 fn invalid_overrides_stop_before_any_process_starts() {
     let f = Fixture::new();
-    f.init();
+    f.install_examples();
     for bad in [
-        "/* unclosed",
-        r#"{"invalid":1}"#,
-        r#"{"bad type":{}}"#,
-        r#"{"plan":{"a":{}}}"#,
-        r#"{"plan":{"a":{"command":"  "}}}"#,
-        r#"{"plan":{"a":{"command":"codex exec 'oops"}}}"#,
-        r#"{"review":{"a":{"command":"claude --print","harness":"codex"}}}"#,
-        r#"{"plan":{"a":{"command":"agy","review_command":"codex exec"}}}"#,
-        r#"{"plan":{"a":{"command":"agy","model":"oops"}}}"#,
-        r#"{"review":[{"command":"claude --print"},{"command":"claude --print"}]}"#,
+        "--[[ unclosed",
+        r#"return { invalid = 1 }"#,
+        r#"return { ["bad type"] = {  } }"#,
+        r#"return { plan = { a = {  } } }"#,
+        r#"return { plan = { a = { command = "  " } } }"#,
+        r#"return { plan = { a = { command = "codex exec 'oops" } } }"#,
+        r#"return { review = { a = { command = "claude --print", harness = "bad id" } } }"#,
+        r#"return { plan = { a = { command = "agy", review_command = "codex exec" } } }"#,
+        r#"return { plan = { a = { command = "agy", model = "oops" } } }"#,
+        r#"return { review = { { command = "claude --print" }, { command = "claude --print" } } }"#,
     ] {
         f.configure(bad);
         rejects(
             f.council(&["--from", "claude", "review"], ""),
-            ".cenacle.jsonc",
+            ".cenacle.lua",
         );
     }
     f.no_calls();
@@ -363,7 +376,7 @@ fn invalid_overrides_stop_before_any_process_starts() {
 #[test]
 fn plan_review_reuses_planners_and_keeps_relative_writes_out_of_the_project() {
     let f = Fixture::new();
-    f.init();
+    f.install_examples();
     let plan = f.project.join("src/PLAN.md");
     let original = "1. Delete the old schema.\n2. Verify data migration.\n";
     fs::write(&plan, original).unwrap();
@@ -449,7 +462,7 @@ fn plan_review_reuses_planners_and_keeps_relative_writes_out_of_the_project() {
 #[test]
 fn preview_and_validation_never_fall_back_to_code_review_or_implementation() {
     let f = Fixture::new();
-    f.init();
+    f.install_examples();
     let preview = report(
         f.council(
             &["--from", "codex,claude", "--review-plan", "--dry-run"],
@@ -492,9 +505,9 @@ fn preview_and_validation_never_fall_back_to_code_review_or_implementation() {
 }
 
 #[test]
-fn starter_planners_use_native_plan_modes_or_read_only_fallback() {
+fn example_planners_use_native_plan_modes_or_read_only_fallback() {
     let f = Fixture::new();
-    f.init();
+    f.install_examples();
     for (id, flag, mode) in [
         ("agy", "--mode", "plan"),
         ("claude", "--permission-mode", "plan"),
@@ -526,10 +539,18 @@ fn starter_planners_use_native_plan_modes_or_read_only_fallback() {
 fn planners_start_together_and_take_one_argument_briefs() {
     let f = Fixture::new();
     f.configure(
-        r#"{"plan":{
-        "one":{"command":"codex exec --sandbox read-only --model barrier","instructions":"You are an independent planner."},
-        "two":{"command":"claude --print --permission-mode plan --output-format json --model barrier","instructions":"You are an independent planner."}
-    }}"#,
+        r#"return {
+    plan = {
+        one = {
+            command = "codex exec --sandbox read-only --model barrier",
+            instructions = "You are an independent planner.",
+        },
+        two = {
+            command = "claude --print --permission-mode plan --output-format json --model barrier",
+            instructions = "You are an independent planner.",
+        },
+    },
+}"#,
     );
     let result = report(
         f.council(&["--from", "opencode", "--role", "planner", "Plan it"], ""),
@@ -546,7 +567,7 @@ fn planners_start_together_and_take_one_argument_briefs() {
 #[test]
 fn implementers_require_a_single_target_and_get_native_edit_modes() {
     let f = Fixture::new();
-    f.init();
+    f.install_examples();
     rejects(
         f.council(&["--from", "agy", "--role", "implementer", "work"], ""),
         "multiple agents",
@@ -570,7 +591,7 @@ fn implementers_require_a_single_target_and_get_native_edit_modes() {
         ),
         ("opencode", "opencode run --agent build", "build"),
     ] {
-        f.configure(&json!({"build":{"chosen":{"command":command,"writes":true,"instructions":"You are an implementer."}}}).to_string());
+        f.configure(&format!(r#"return {{ build = {{ chosen = {{ command = {command:?}, writes = true, instructions = "You are an implementer." }} }} }}"#));
         let caller = if id == "codex" { "agy" } else { "codex" };
         let result = report(
             f.council(
@@ -597,12 +618,17 @@ fn implementers_require_a_single_target_and_get_native_edit_modes() {
 fn missing_harness_nonzero_and_malformed_output_preserve_successful_sibling() {
     let f = Fixture::new();
     f.configure(
-        r#"{"review":{
-        "good":{"command":"codex exec"},
-        "broken":{"command":"agy --input-format stream-json --output-format stream-json --model corrupt","output":"return {answer=event.response}"},
-        "missing":{"command":"claude --print"},
-        "offline":{"command":"agy --input-format stream-json --output-format stream-json --model offline"}
-    }}"#,
+        r#"return {
+    review = {
+        good = { command = "codex exec" },
+        broken = {
+            command = "agy --input-format stream-json --output-format stream-json --model corrupt",
+            output = function(event) return {answer=event.response} end,
+        },
+        missing = { command = "claude --print" },
+        offline = { command = "agy --input-format stream-json --output-format stream-json --model offline" },
+    },
+}"#,
     );
     fs::remove_file(f.home.path().join("bin/claude")).unwrap();
     let result = report(f.council(&["--from", "opencode", "Review"], ""), 1);
@@ -624,7 +650,7 @@ fn missing_harness_nonzero_and_malformed_output_preserve_successful_sibling() {
 #[test]
 fn empty_answers_fail_even_when_the_harness_exits_successfully() {
     let f = Fixture::new();
-    f.configure(r#"{"review":{"blank":{"command":"codex exec --model empty"}}}"#);
+    f.configure(r#"return { review = { blank = { command = "codex exec --model empty" } } }"#);
     let result = report(f.council(&["--from", "claude", "Review"], ""), 1);
     assert_eq!(result["agents"]["blank"]["error"], "empty answer");
 }
@@ -632,11 +658,7 @@ fn empty_answers_fail_even_when_the_harness_exits_successfully() {
 #[test]
 fn large_briefs_and_stderr_do_not_deadlock_or_leak_into_the_report() {
     let f = Fixture::new();
-    f.configure(
-        r#"{"review":{
-        "busy":{"command":"codex exec --model busy"}
-    }}"#,
-    );
+    f.configure(r#"return { review = { busy = { command = "codex exec --model busy" } } }"#);
     let brief = "plan\n".repeat(100000);
     let result = report(f.council(&["--from", "agy"], &brief), 0);
     assert_eq!(result["agents"]["busy"]["answer"], "codex reply");
@@ -647,7 +669,9 @@ fn large_briefs_and_stderr_do_not_deadlock_or_leak_into_the_report() {
 fn custom_type_runs_exact_argv_as_previewed_with_no_shell_or_hidden_flags() {
     let f = Fixture::new();
     let command = r#"codex custom --flag 'two words' "" '$HOME' ';' '--model=something' "#;
-    f.configure(&json!({"threat-model":{"skeptic":{"command":command}}}).to_string());
+    f.configure(&format!(
+        r#"return {{ ["threat-model"] = {{ skeptic = {{ command = {command:?} }} }} }}"#
+    ));
     let options = [
         "--from",
         "claude",
@@ -695,11 +719,13 @@ fn wrappers_and_new_harnesses_respect_exclusions_and_receive_plain_text() {
     fs::write(&tool, "#!/bin/sh\n/bin/cat\n").unwrap();
     fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
     f.configure(
-        r#"{"design":[
-        {"name":"local","command":"newtool --print"},
-        {"name":"via-wrapper","harness":"codex","command":"newtool --provider codex"},
-        {"name":"second","command":"newtool --other"}
-    ]}"#,
+        r#"return {
+    design = {
+        { name = "local", command = "newtool --print" },
+        { name = "via-wrapper", harness = "codex", command = "newtool --provider codex" },
+        { name = "second", command = "newtool --other" },
+    },
+}"#,
     );
     let result = report(
         f.council(&["--from", "codex", "--type", "design", "hello"], ""),
@@ -722,11 +748,18 @@ fn wrappers_and_new_harnesses_respect_exclusions_and_receive_plain_text() {
         ),
         "no eligible",
     );
-    let other = report(
+    // A wrapper cannot disguise an excluded executable by relabeling it.
+    rejects(
         f.council(&["--from", "newtool", "--type", "design", "hello"], ""),
+        "no eligible",
+    );
+    let other = report(
+        f.council(
+            &["--from", "unlisted-parent", "--type", "design", "hello"],
+            "",
+        ),
         0,
     );
-    assert_eq!(other["agents"].as_object().unwrap().len(), 1);
     assert_eq!(other["agents"]["via-wrapper"]["harness"], "codex");
     rejects(
         f.council(&["--from", "agy", "--type", "unknown", "--dry-run"], ""),
@@ -737,12 +770,12 @@ fn wrappers_and_new_harnesses_respect_exclusions_and_receive_plain_text() {
 #[test]
 fn merge_is_scoped_to_the_type_and_replaces_whole_invocations() {
     let f = Fixture::new();
-    f.init();
-    f.configure(r#"{
-        "plan":[{"name":"claude","command":"claude -p --permission-mode plan --model 'team model'"}],
-        "review":{"claude":null,"external":{"command":"claude --print"}},
-        "qa":{"claude":{"command":"claude -p"}}
-    }"#);
+    f.install_examples();
+    f.configure(r#"return {
+    plan = { { name = "claude", command = "claude -p --permission-mode plan --model 'team model'" } },
+    review = { claude = false, external = { command = "claude --print" } },
+    qa = { claude = { command = "claude -p" } },
+}"#);
     let preview = |kind| {
         report(
             f.council(&["--from", "codex", "--type", kind, "--dry-run"], ""),
@@ -787,10 +820,15 @@ fn merge_is_scoped_to_the_type_and_replaces_whole_invocations() {
 #[test]
 fn arbitrary_writing_types_are_single_agent_and_cannot_review_a_plan() {
     let f = Fixture::new();
-    f.configure(r#"{
-        "fix":{"one":{"command":"codex exec","writes":true},"two":{"command":"opencode run","writes":true}},
-        "plan":{"one":{"command":"codex exec","writes":true}}
-    }"#);
+    f.configure(
+        r#"return {
+    fix = {
+        one = { command = "codex exec", writes = true },
+        two = { command = "opencode run", writes = true },
+    },
+    plan = { one = { command = "codex exec", writes = true } },
+}"#,
+    );
     rejects(
         f.council(&["--from", "agy", "--type", "fix", "work"], ""),
         "multiple agents",
@@ -807,7 +845,7 @@ fn a_plain_text_command_for_a_known_harness_uses_plain_streams() {
     let f = Fixture::new();
     let claude = f.home.path().join("bin/claude");
     fs::write(claude, "#!/bin/sh\n/bin/cat\n").unwrap();
-    f.configure(r#"{"review":{"focus":{"command":"claude --print"}}}"#);
+    f.configure(r#"return { review = { focus = { command = "claude --print" } } }"#);
     let result = report(f.council(&["--from", "codex", "hello"], ""), 0);
     assert_eq!(result["agents"]["focus"]["answer"], "hello");
 }
@@ -825,7 +863,7 @@ fn wait_until(mut done: impl FnMut() -> bool) {
 #[test]
 fn launcher_exit_closes_inherited_pipes_and_removes_helpers() {
     let f = Fixture::new();
-    f.configure(r#"{"review":{"one":{"command":"claude --model orphan"}}}"#);
+    f.configure(r#"return { review = { one = { command = "claude --model orphan" } } }"#);
     let mut child = f
         .command()
         .args(["council", "--from", "codex", "hello"])
@@ -849,7 +887,7 @@ fn signals_clean_up_all_agent_groups_and_isolated_directories() {
     use rustix::process::{Pid, Signal, kill_process};
     for (signal, code) in [(Signal::TERM, 143), (Signal::INT, 130), (Signal::HUP, 129)] {
         let f = Fixture::new();
-        f.configure(r#"{"plan":{"one":{"command":"claude --model hanging"},"two":{"command":"codex --model hanging"}}}"#);
+        f.configure(r#"return { plan = { one = { command = "claude --model hanging" }, two = { command = "codex --model hanging" } } }"#);
         let mut child = f
             .command()
             .args(["council", "--from", "agy", "--review-plan", "hello"])
@@ -887,21 +925,20 @@ echo '{"kind":"answer","body":"final draft"}'
     )
     .unwrap();
     fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
-    f.yaml(
+    f.configure(
         r#"
-harnesses:
-  notes: &notes
-    command: notes start
-    resume: notes reopen 'two words' {session_id} --quiet
-    input: |
-      return { prompt = prompt, extra = { "a", "b" } }
-    output: |
-      if event.metadata then return { session_id = event.metadata.key } end
-      if event.kind == "answer" then return { answer = event.body } end
-writing:
-  editor: *notes
-  other:
-    command: codex exec
+local notes = {
+  command = "notes start",
+  resume = "notes reopen 'two words' {session_id} --quiet",
+  input = function(prompt)
+    return { prompt = prompt, extra = { "a", "b" } }
+  end,
+  output = function(event)
+    if event.metadata then return { session_id = event.metadata.key } end
+    if event.kind == "answer" then return { answer = event.body } end
+  end,
+}
+return { writing = { editor = notes, other = { command = "codex exec" } } }
 "#,
     );
     let first = report(
@@ -968,9 +1005,16 @@ writing:
 fn invalid_continuations_never_start_a_fresh_session_or_partial_panel() {
     let f = Fixture::new();
     f.configure(
-        r#"{"plan":{"one":{"command":"codex exec",
-        "resume":"codex resume {session_id}","output":"return {session_id=event.key,answer=event.text}"
-    },"other":{"command":"claude -p"}}}"#,
+        r#"return {
+    plan = {
+        one = {
+            command = "codex exec",
+            resume = "codex resume {session_id}",
+            output = function(event) return {session_id=event.key,answer=event.text} end,
+        },
+        other = { command = "claude -p" },
+    },
+}"#,
     );
     for (args, error) in [
         (
@@ -1024,21 +1068,21 @@ fn invalid_continuations_never_start_a_fresh_session_or_partial_panel() {
         "claude --resume {session_id}",
         "codex --id={session_id}",
     ] {
-        f.configure(
-            &json!({"review":{"one":{"command":"codex exec",
-                "resume":bad,"output":"return {session_id=event.key,answer=event.text}"
-            }}})
-            .to_string(),
-        );
+        f.configure(&format!(
+            r#"return {{ review = {{ one = {{
+          command = "codex exec", resume = {bad:?},
+          output = function(event) return {{session_id=event.key,answer=event.text}} end
+        }} }} }}"#
+        ));
         rejects(f.council(&["--from", "agy", "draft"], ""), "invalid config");
     }
     f.no_calls();
 }
 
 #[test]
-fn every_starter_planner_reports_its_id_and_resumes_only_when_named() {
+fn every_example_planner_reports_its_id_and_resumes_only_when_named() {
     let f = Fixture::new();
-    f.init();
+    f.install_examples();
     for caller in ["codex", "claude"] {
         let base = ["--from", caller, "--type", "plan"];
         let first = report(f.council(&base, "Plan the rollout."), 0);
@@ -1088,7 +1132,7 @@ fn every_starter_planner_reports_its_id_and_resumes_only_when_named() {
 #[test]
 fn build_uses_both_overridden_commands_and_inherits_the_output_hook() {
     let f = Fixture::new();
-    f.init();
+    f.install_examples();
     let base = ["--from", "claude", "--type", "build"];
     let first = report(
         f.council(
@@ -1134,24 +1178,19 @@ fn build_uses_both_overridden_commands_and_inherits_the_output_hook() {
 }
 
 #[test]
-fn yaml_anchors_are_local_and_project_overrides_replace_whole_entries() {
+fn lua_factories_are_local_and_project_overrides_replace_whole_entries() {
     let f = Fixture::new();
-    f.init();
-    f.yaml(
+    f.install_examples();
+    f.configure(
         r#"
-harnesses:
-  local: &local
-    command: codex exec --model 'local only'
-    instructions: 'preserve # quotes'
-review:
-  claude: null
-  codex:
-    <<: *local
-    instructions: |-
-      Review data loss.
-      Flag untested assumptions.
-notes:
-  writer: *local
+local function custom(text)
+  return { command = "codex exec --model 'local only'", instructions = text or "preserve # quotes" }
+end
+return {
+  review = { claude = false, codex = custom([[Review data loss.
+Flag untested assumptions.]]) },
+  notes = { writer = custom() },
+}
 "#,
     );
     let preview = |kind| {
@@ -1181,40 +1220,49 @@ notes:
         f.council(&["--from", "agy", "--type", "harnesses", "--dry-run"], ""),
         "unknown type",
     );
-    f.yaml("review:\n  claude: *claude\n");
-    rejects(
-        f.council(&["--from", "agy", "--dry-run"], ""),
-        "undefined alias",
-    );
+    f.configure("return {review = {claude = claude{} }}");
+    rejects(f.council(&["--from", "agy", "--dry-run"], ""), "nil value");
     f.no_calls();
 }
 
 #[test]
-fn dry_run_checks_syntax_and_review_paths_without_running_lua() {
+fn dry_run_validates_configuration_without_calling_hooks() {
     let f = Fixture::new();
     for (config, error) in [
         (
-            "review:\n  one:\n    command: codex\n    input: 'if then'",
-            "invalid Lua input",
+            r#"return {review = {one = {command = "codex", input = function() if then end}}}"#,
+            ".cenacle.lua",
         ),
         (
-            "review:\n  one:\n    command: codex\n    output: 'return {'",
-            "invalid Lua output",
+            r#"return {review = {one = {command = "codex", input = "return prompt"}}}"#,
+            "input must be a function",
         ),
         (
-            "plan:\n  one:\n    command: codex\n    review_files: {'../outside': unsafe}",
+            r#"return {review = {one = {command = "codex", output = true}}}"#,
+            "output must be a function",
+        ),
+        (
+            r#"return {plan = {one = {command = "codex", review_files = {["../outside"] = "unsafe"}}}}"#,
             "simple filename",
         ),
         (
-            "review:\n  one:\n    command: codex\n    resume: codex exec resume {session_id}",
+            r#"return {review = {one = {command = "codex", resume = "codex exec resume {session_id}"}}}"#,
             "requires a Lua output",
         ),
     ] {
-        f.yaml(config);
+        f.configure(config);
         rejects(f.council(&["--from", "agy", "--dry-run"], ""), error);
     }
-    f.yaml("review:\n  one:\n    command: codex\n    input: 'error(\"ran input\")'\n    output: 'error(\"ran output\")'");
-    report(f.council(&["--from", "agy", "--dry-run"], ""), 0);
+    f.configure(
+        r#"return {review = {one = {
+        command = "codex",
+        input = function() error("ran input") end,
+        output = function() error("ran output") end,
+    }}}"#,
+    );
+    let preview = report(f.council(&["--from", "agy", "--dry-run"], ""), 0);
+    assert_eq!(preview["agents"]["one"]["input"], true);
+    assert_eq!(preview["agents"]["one"]["output"], true);
     let result = report(f.council(&["--from", "agy", "hello"], ""), 1);
     assert!(
         result["agents"]["one"]["error"]
@@ -1228,39 +1276,25 @@ fn dry_run_checks_syntax_and_review_paths_without_running_lua() {
 #[test]
 fn lua_failures_are_local_and_never_mistaken_for_answers() {
     let f = Fixture::new();
-    f.yaml(
+    f.configure(
         r#"
-review:
-  valid: &base
-    command: codex exec --json
-    resume: codex exec resume {session_id}
-    output: |
-      if event.thread_id then return {session_id=event.thread_id} end
-      if event.item then return {answer=event.item.text} end
-  ignored:
-    <<: *base
-    output: return nil
-  missing:
-    <<: *base
-    output: 'return {answer="no id"}'
-  inconsistent:
-    <<: *base
-    output: 'return {answer="answer",session_id=event.thread_id or "different"}'
-  invalid:
-    <<: *base
-    output: 'return {session_id="--last",answer="answer"}'
-  failed:
-    <<: *base
-    output: 'return {error="quota exhausted"}'
-  forbidden:
-    <<: *base
-    output: return os.getenv("HOME")
-  spin:
-    <<: *base
-    output: while true do end
-  unsupported:
-    <<: *base
-    output: 'return {typo="answer"}'
+local function agent(output)
+  return { command = "codex exec --json", resume = "codex exec resume {session_id}", output = output }
+end
+return {review = {
+  valid = agent(function(event)
+    if event.thread_id then return {session_id=event.thread_id} end
+    if event.item then return {answer=event.item.text} end
+  end),
+  ignored = agent(function() return nil end),
+  missing = agent(function() return {answer="no id"} end),
+  inconsistent = agent(function(event) return {answer="answer",session_id=event.thread_id or "different"} end),
+  invalid = agent(function() return {session_id="--last",answer="answer"} end),
+  failed = agent(function() return {error="quota exhausted"} end),
+  forbidden = agent(function() return os.getenv("HOME") end),
+  spin = agent(function() while true do end end),
+  unsupported = agent(function() return {typo="answer"} end),
+}}
 "#,
     );
     let result = report(f.council(&["--from", "agy", "hi"], ""), 1);
@@ -1287,7 +1321,7 @@ review:
 #[test]
 fn no_resume_or_session_leak_from_an_isolated_plan_review() {
     let f = Fixture::new();
-    f.init();
+    f.install_examples();
     let preview = report(
         f.council(&["--from", "codex", "--review-plan", "--dry-run"], ""),
         0,
@@ -1305,17 +1339,17 @@ fn no_resume_or_session_leak_from_an_isolated_plan_review() {
 #[test]
 fn explicit_config_bypasses_both_rosters_and_never_falls_back() {
     let f = Fixture::new();
-    f.init();
-    f.yaml("invalid project [");
+    f.install_examples();
+    f.configure("invalid project [");
     fs::write(
-        f.project.join("isolated.yaml"),
-        "review:\n  only:\n    command: codex exec\n",
+        f.project.join("isolated.lua"),
+        r#"return {review = {only = {command = "codex exec"}}}"#,
     )
     .unwrap();
     let preview = |file| f.council(&["--config", file, "--from", "agy", "--dry-run"], "");
-    let result = report(preview("../isolated.yaml"), 0);
+    let result = report(preview("../isolated.lua"), 0);
     assert_eq!(result["agents"].as_object().unwrap().len(), 1);
     assert_eq!(result["agents"]["only"]["harness"], "codex");
-    rejects(preview("../isolated.yml"), "no configuration at");
+    rejects(preview("../missing.lua"), "no configuration at");
     f.no_calls();
 }

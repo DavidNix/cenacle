@@ -1,10 +1,8 @@
 mod config;
 mod harness;
-mod jsonc;
 mod lua;
 mod process;
 mod session;
-mod yaml;
 
 use std::collections::BTreeMap;
 use std::io::{self, IsTerminal, Read};
@@ -29,7 +27,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Create the starter configuration in ~/.config/cenacle/config.yaml
+    /// Create ~/.config/cenacle/config.lua and an empty harnesses/ directory
     Init,
     /// Ask matching agents in other harnesses and return their answers as JSON
     Council(Request),
@@ -192,10 +190,10 @@ async fn council(mut request: Request) -> Result<ExitCode> {
     #[cfg(unix)]
     let mut signals = process::Signals::new()?;
     if let Some(brief) = brief {
-        for (name, call) in calls {
+        for (name, mut call) in calls {
             let brief = Arc::clone(&brief);
             let cancelled = cancel.subscribe();
-            tasks.spawn(async move {
+            tasks.spawn_local(async move {
                 let outcome = match call.ask(&brief, cancelled).await {
                     Ok(reply) => Outcome::Ok {
                         harness: call.harness,
@@ -255,7 +253,12 @@ async fn council(mut request: Request) -> Result<ExitCode> {
 async fn main() -> Result<ExitCode> {
     match Cli::parse().command {
         Command::Init => config::init()?,
-        Command::Council(request) => return council(request).await,
+        Command::Council(request) => {
+            // Keep each Lua state on this thread while processes run concurrently.
+            return tokio::task::LocalSet::new()
+                .run_until(council(request))
+                .await;
+        }
     }
     Ok(ExitCode::SUCCESS)
 }

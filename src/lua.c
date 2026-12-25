@@ -1,5 +1,5 @@
 // All allocating Lua operations run under lua_pcall. Lua errors use longjmp,
-// which must never cross Rust frames. No snippet can load code or open files.
+// which must never cross Rust frames. Only the dispatcher can load text.
 #include <lua.h>
 #include <lauxlib.h>
 #include <lualib.h>
@@ -30,7 +30,7 @@ typedef struct {
     const token *input;
     token *output;
     size_t capacity, written, bytes;
-    const char *variable;
+    const char *action;
 } vm;
 
 static void *allocate(void *ctx, void *ptr, size_t old, size_t size) {
@@ -56,17 +56,35 @@ static void budget(lua_State *L, lua_Debug *unused) {
     if (++v->ticks >= 2000) luaL_error(L, "Lua instruction limit exceeded");
 }
 
-// Only explicitly selected base functions are visible in the chunk's _ENV.
-// In particular, no protected calls that could swallow the budget exception.
+// Leave an allowlist on the stack, including for the string method syntax.
+// No protected calls that could swallow the instruction budget exception.
+static void subset(lua_State *L, const char *const fields[]) {
+    lua_newtable(L);
+    for (int i = 0; fields[i]; i++) {
+        lua_getfield(L, -2, fields[i]);
+        lua_setfield(L, -2, fields[i]);
+    }
+    lua_remove(L, -2);
+}
+
 static int initialize(lua_State *L) {
     luaL_requiref(L, "_G", luaopen_base, 1);
+    subset(L, (const char *[]){"assert","error","ipairs","next","pairs",
+                              "select","tonumber","tostring","type","load",NULL});
+
+    luaL_requiref(L, LUA_STRLIBNAME, luaopen_string, 0);
+    subset(L, (const char *[]){"byte","char","format","len","lower","sub","upper",NULL});
+    lua_pushliteral(L, "");
     lua_newtable(L);
-    const char *allowed[] = {"assert","error","ipairs","next","pairs",
-                              "select","tonumber","tostring","type",NULL};
-    for (int i = 0; allowed[i]; i++) {
-        lua_getfield(L, -2, allowed[i]);
-        lua_setfield(L, -2, allowed[i]);
-    }
+    lua_pushvalue(L, -3);
+    lua_setfield(L, -2, "__index");
+    lua_setmetatable(L, -2);
+    lua_pop(L, 1);
+    lua_setfield(L, -2, "string");
+
+    luaL_requiref(L, LUA_TABLIBNAME, luaopen_table, 0);
+    subset(L, (const char *[]){"concat","insert","remove","unpack",NULL});
+    lua_setfield(L, -2, "table");
     return 1;
 }
 
@@ -82,7 +100,7 @@ vm *cenacle_lua_new(const char *source, size_t len, char *err, size_t cap) {
     if (!L) { free(v); return NULL; }
     lua_pushcfunction(L, initialize);
     if (lua_pcall(L, 0, 1, 0) != LUA_OK ||
-        luaL_loadbufferx(L, source, len, "=snippet", "t") != LUA_OK) {
+        luaL_loadbufferx(L, source, len, "=cenacle", "t") != LUA_OK) {
         const char *msg = lua_type(L, -1) == LUA_TSTRING ? lua_tostring(L, -1) : "cannot compile Lua";
         snprintf(err, cap, "%s", msg);
         lua_close(L);
@@ -189,27 +207,26 @@ static void collect(lua_State *L, vm *v, int depth) {
 
 static int run(lua_State *L) {
     vm *v = lua_touserdata(L, 1);
+    lua_pushstring(L, v->action);
     push(L, v);
-    lua_setfield(L, 2, v->variable);
-    lua_call(L, 0, 1);
+    lua_call(L, 2, 1);
     collect(L, v, 0);
     return 1;
 }
 
-size_t cenacle_lua_call(vm *v, const char *variable, const token *input,
+size_t cenacle_lua_call(vm *v, const char *action, const token *input,
                         token *output, size_t capacity, char *err, size_t cap) {
     lua_State *L = v->L;
     v->input = input;
-    v->variable = variable;
+    v->action = action;
     v->output = output;
     v->capacity = capacity;
     v->written = 0;
     lua_settop(L, 2);
     lua_pushcfunction(L, run);
     lua_pushlightuserdata(L, v);
-    lua_pushvalue(L, 1);
     lua_pushvalue(L, 2);
-    if (lua_pcall(L, 3, 1, 0) != LUA_OK) {
+    if (lua_pcall(L, 2, 1, 0) != LUA_OK) {
         const char *msg = lua_type(L, -1) == LUA_TSTRING ? lua_tostring(L, -1) : "Lua failed";
         snprintf(err, cap, "%s", msg);
         return 0;

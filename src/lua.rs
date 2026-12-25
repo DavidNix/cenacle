@@ -2,10 +2,11 @@
 //! non-local errors. Neither user prompts nor event data are parsed as code.
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::ptr::NonNull;
+use std::rc::Rc;
 use std::slice;
 
 use anyhow::{Context, Result, bail, ensure};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 #[repr(C)]
 #[derive(Default, Clone, Copy)]
@@ -151,14 +152,58 @@ fn diagnostic(buffer: &[c_char; 512]) -> String {
     }
 }
 
+/// One immutable snapshot of a config file and its available modules.
+/// Re-evaluate the same snapshot in a private VM per participating agent
+/// so a shared factory or closure cannot leak state between responses.
+pub struct Program {
+    source: Value,
+    metadata: Value,
+}
+
+pub struct Hooks {
+    program: Rc<Program>,
+    target: Value,
+}
+
+impl Program {
+    pub fn load(source: Value) -> Result<Rc<Self>> {
+        let metadata = Vm::new()?.run(c"config", &source)?;
+        Ok(Rc::new(Self { source, metadata }))
+    }
+
+    pub fn metadata(&self) -> &Value {
+        &self.metadata
+    }
+
+    pub fn hooks(self: &Rc<Self>, kind: &str, key: Value) -> Hooks {
+        Hooks {
+            program: Rc::clone(self),
+            target: json!({"kind":kind, "key":key}),
+        }
+    }
+}
+
+impl Hooks {
+    pub fn open(self) -> Result<Vm> {
+        let mut vm = Vm::new()?;
+        let metadata = vm.run(c"config", &self.program.source)?;
+        ensure!(
+            metadata == self.program.metadata,
+            "Lua config produced inconsistent entries"
+        );
+        vm.run(c"select", &self.target)?;
+        Ok(vm)
+    }
+}
+
 pub struct Vm {
     state: NonNull<c_void>,
     output: Vec<Token>,
 }
 
 impl Vm {
-    pub fn compile(source: &str) -> Result<Self> {
-        ensure!(!source.trim().is_empty(), "empty Lua snippet");
+    fn new() -> Result<Self> {
+        let source = include_str!("runtime.lua");
         let mut error = [0; 512];
         // SAFETY: source and error buffer are live for the call. The compiler
         // retains no borrowed pointers. The state is uniquely owned on success.
@@ -210,22 +255,26 @@ impl Drop for Vm {
 
 #[cfg(test)]
 mod tests {
-    use super::Vm;
+    use super::{Program, Vm};
     use serde_json::{Value, json};
+
+    fn with_output(code: &str) -> Vm {
+        let source =
+            format!("return {{ test = {{ one = {{ output = function(event) {code} end }} }} }}");
+        let program = Program::load(json!({"path":"test", "source":source, "modules":{}})).unwrap();
+        program.hooks("test", json!("one")).open().unwrap()
+    }
 
     #[test]
     fn events_are_data_and_vms_are_isolated() {
         let code = "n = (n or 0) + 1; return { n=n, item=event.items[1], raw=event.raw }";
         let data = json!({"items":[[true,false,3.25,-8]],"raw":"x\0' \" return os.exit() 🌙"});
-        let mut vm = Vm::compile(code).unwrap();
-        let result = vm.run(c"event", &data).unwrap();
+        let mut vm = with_output(code);
+        let result = vm.run(c"output", &data).unwrap();
         assert_eq!(result["item"], data["items"][0]);
         assert_eq!(result["raw"], data["raw"]);
-        assert_eq!(vm.run(c"event", &data).unwrap()["n"], 2);
-        assert_eq!(
-            Vm::compile(code).unwrap().run(c"event", &data).unwrap()["n"],
-            1
-        );
+        assert_eq!(vm.run(c"output", &data).unwrap()["n"], 2);
+        assert_eq!(with_output(code).run(c"output", &data).unwrap()["n"], 1);
     }
 
     #[test]
@@ -237,20 +286,16 @@ mod tests {
             ("return { [2] = 1 }", "keys"),
             ("return {x=1/0}", "non-finite"),
         ] {
-            let error = Vm::compile(code)
-                .unwrap()
-                .run(c"event", &Value::Null)
-                .unwrap_err();
+            let error = with_output(code).run(c"output", &Value::Null).unwrap_err();
             assert!(error.to_string().contains(message), "{error}");
         }
-        let code = "return os or io or require or package or load or dofile or debug or pcall or print or _G";
+        let code = "return os or io or package or load or dofile or debug or pcall or print or _G or string.dump or ('').dump";
         assert!(
-            Vm::compile(code)
-                .unwrap()
-                .run(c"event", &Value::Null)
+            with_output(code)
+                .run(c"output", &Value::Null)
                 .unwrap()
                 .is_null()
         );
-        assert!(Vm::compile("\x1bLua").is_err());
+        assert!(Program::load(json!({"source":"\x1bLua","path":"test","modules":{}})).is_err());
     }
 }

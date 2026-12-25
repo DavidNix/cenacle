@@ -1,0 +1,156 @@
+# Harness recipes
+
+Copy each chosen block into the indicated file next to the [configuration](create-config.md).
+Each module returns a Lua function. Calling it with an options table produces
+one complete agent entry. The examples use read-only or planning modes by
+default. Use trusted model identifiers and verify flags with the installed
+CLI. Check both the initial and resumed argv after any change.
+
+## harnesses/codex.lua
+
+```lua
+return function(opts)
+  local sandbox = opts.sandbox or "read-only"
+  assert(sandbox == "read-only" or sandbox == "workspace-write")
+  local flags = (opts.model and " --model " .. opts.model or "")
+             .. (opts.effort and " --effort " .. opts.effort or "")
+  local base = "codex exec --color never --sandbox " .. sandbox
+  return {
+    command = base .. flags .. " --json -",
+    resume = base .. " resume" .. flags .. " --json {session_id} -",
+    review_command = "codex exec" .. flags
+      .. " --ephemeral --json --color never --sandbox read-only --skip-git-repo-check -",
+    writes = sandbox == "workspace-write",
+    instructions = opts.instructions,
+    output = function(event)
+      if event.type == "thread.started" then
+        return { session_id = event.thread_id }
+      elseif event.type == "item.completed" and event.item.type == "agent_message" then
+        return { answer = event.item.text }
+      elseif event.type == "turn.failed" then
+        return { error = event.error and event.error.message or "Codex turn failed" }
+      elseif event.type == "turn.completed" then
+        return { usage = event.usage }
+      end
+    end,
+  }
+end
+```
+
+[Codex](https://developers.openai.com/codex/noninteractive/) uses a read-only
+sandbox for planning. Keep the sandbox option before the resume subcommand.
+
+## harnesses/agy.lua
+
+```lua
+return function(opts)
+  local base = "agy" .. (opts.model and " --model " .. opts.model or "")
+    .. " --input-format stream-json --output-format stream-json --disable-slash-commands --mode plan"
+  local policy = [[ --settings '{"permissions":{"deny":["write_file(*)","command(*)","execute_url(*)","mcp(*)"]}}']]
+  return {
+    command = base,
+    resume = base .. " --conversation {session_id}",
+    review_command = base .. policy,
+    instructions = opts.instructions,
+    input = function(prompt)
+      return { event = "user", message = { content = prompt } }
+    end,
+    output = function(event)
+      if event.event == "init" then
+        return { session_id = event.conversation_id }
+      elseif event.event == "result" then
+        local result = event.result
+        if result.status ~= "SUCCESS" then
+          return { error = result.error or "Antigravity failed" }
+        end
+        return { session_id = result.conversation_id, answer = result.response, usage = result.usage }
+      end
+    end,
+  }
+end
+```
+
+[Antigravity](https://antigravity.google/docs/cli/headless/) takes one JSON
+user event and emits a stream. The critique command adds deny rules.
+
+## harnesses/opencode.lua
+
+```lua
+return function(opts)
+  local mode = opts.agent or "plan"
+  assert(mode == "plan" or mode == "build")
+  local flags = " --format json" .. (opts.model and " --model '" .. opts.model .. "'" or "")
+  local base = "opencode run --agent " .. mode .. (opts.standalone and " --standalone" or "") .. flags
+  return {
+    command = base,
+    resume = base .. " --session {session_id}",
+    review_command = "opencode run --agent plan --standalone" .. flags,
+    review_files = {
+      ["opencode.json"] = [[{"policies":[{"action":"tool.use","resource":"*","effect":"deny"}]}]],
+    },
+    writes = mode == "build",
+    instructions = opts.instructions,
+    output = function(event)
+      if event.type == "error" then
+        local data = event.error and event.error.data
+        return { error = data and data.message or "OpenCode failed" }
+      elseif event.type == "text" then
+        return { session_id = event.sessionID, answer = event.part.text }
+      end
+    end,
+  }
+end
+```
+
+Use an [OpenCode](https://opencode.ai/docs/cli/) version with standalone mode
+and policy support. The temporary policy denies tool use during plan critiques.
+
+## harnesses/claude.lua
+
+```lua
+return function(opts)
+  local base = "claude --print --output-format json --permission-mode plan"
+    .. (opts.model and " --model " .. opts.model or "")
+  local command = base .. " --strict-mcp-config --tools Read,Glob,Grep"
+  return {
+    command = command,
+    resume = command .. " --resume {session_id}",
+    review_command = base .. " --no-session-persistence --strict-mcp-config --tools ''",
+    instructions = opts.instructions,
+    output = function(event)
+      if event.is_error then return { error = event.result or "Claude failed" } end
+      return { session_id = event.session_id, answer = event.result, usage = event.usage }
+    end,
+  }
+end
+```
+
+[Claude Code](https://code.claude.com/docs/en/cli-reference) returns a
+single JSON result here. The critique command turns off tools and persistence.
+
+## Add another harness
+
+Start from the provider's local headless help. Check how to read stdin, disable
+edits, select a model, start a persistent turn and resume a specific ID. Collect
+a small synthetic or recorded success, failure and follow-up. Test the hooks
+against a local stand-in. For a hypothetical JSON protocol, save the following
+as `harnesses/notes.lua` and use `require("harnesses.notes"){ model = "small" }`.
+
+```lua
+return function(opts)
+  local base = string.format("notes --read-only --json --model %s", opts.model)
+  return {
+    command = base .. " start",
+    resume = base .. " reopen {session_id}",
+    input = function(prompt) return { question = prompt } end,
+    output = function(event)
+      if event.failure then return { error = event.failure } end
+      if event.started then return { session_id = event.started.id } end
+      if event.done then return { answer = event.done.text } end
+    end,
+  }
+end
+```
+
+For a text-only tool, return just `{ command = "notes --print --read-only" }`.
+Leave out `resume` until the tool returns a stable ID and can reopen it.

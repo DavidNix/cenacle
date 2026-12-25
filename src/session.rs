@@ -19,12 +19,12 @@ pub fn check_id(id: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn encode(source: Option<&str>, prompt: String) -> Result<String> {
-    let Some(code) = source else {
+pub fn encode(hook: Option<&mut Vm>, prompt: String) -> Result<String> {
+    let Some(vm) = hook else {
         return Ok(prompt);
     };
-    let input = Vm::compile(code)?
-        .run(c"prompt", &Value::String(prompt))
+    let input = vm
+        .run(c"input", &Value::String(prompt))
         .context("Lua input")?;
     match input {
         Value::String(text) => Ok(text),
@@ -52,7 +52,7 @@ pub struct Reply {
 }
 
 pub fn decode(
-    source: Option<&str>,
+    hook: Option<&mut Vm>,
     output: String,
     expected: Option<&str>,
     resumable: bool,
@@ -63,14 +63,13 @@ pub fn decode(
         session_id: None,
         usage: None,
     };
-    if let Some(code) = source {
-        let mut vm = Vm::compile(code)?;
+    if let Some(vm) = hook {
         let events = serde_json::Deserializer::from_str(&output).into_iter::<Value>();
         for (i, event) in events.enumerate() {
             let context = || format!("output event {}", i + 1);
             let event = event.context("invalid JSON").with_context(context)?;
             let value = vm
-                .run(c"event", &event)
+                .run(c"output", &event)
                 .context("Lua output")
                 .with_context(context)?;
             if value.is_null() {

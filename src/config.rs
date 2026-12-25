@@ -1,16 +1,17 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs::{self, File};
-use std::io::{ErrorKind, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 
-use crate::{jsonc, lua::Vm, yaml};
+use crate::lua::{Hooks, Program};
 
-const STARTER: &str = include_str!("../skills/cenacle/assets/config.example.yaml");
+const STARTER: &str = include_str!("starter.lua");
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -20,8 +21,10 @@ struct Entry {
     command: String,
     review_command: Option<String>,
     resume: Option<String>,
-    input: Option<String>,
-    output: Option<String>,
+    #[serde(default)]
+    input: bool,
+    #[serde(default)]
+    output: bool,
     #[serde(default)]
     review_files: BTreeMap<String, String>,
     instructions: Option<String>,
@@ -74,11 +77,13 @@ impl Invocation {
 
 pub struct Agent {
     pub harness: String,
+    executables: BTreeSet<String>,
     pub command: Invocation,
     pub review_command: Option<Invocation>,
     pub resume: Option<String>,
-    pub input: Option<String>,
-    pub output: Option<String>,
+    pub input: bool,
+    pub output: bool,
+    pub hooks: Option<Hooks>,
     pub review_files: BTreeMap<String, String>,
     pub instructions: Option<String>,
     pub writes: bool,
@@ -97,18 +102,13 @@ fn check_name(name: &str) -> Result<()> {
 }
 
 impl Entry {
-    fn resolve(self, key: Option<String>, known: &BTreeSet<String>) -> Result<(String, Agent)> {
+    fn resolve(self, kind: &str, key: Value, program: &Rc<Program>) -> Result<(String, Agent)> {
         ensure!(
-            key.is_none() || self.name.is_none(),
+            !key.is_string() || self.name.is_none(),
             "use name only for list entries"
         );
         let command = Invocation::parse(self.command)?;
         let review_command = self.review_command.map(Invocation::parse).transpose()?;
-        for (kind, hook) in [("input", &self.input), ("output", &self.output)] {
-            if let Some(code) = hook {
-                Vm::compile(code).with_context(|| format!("invalid Lua {kind}"))?;
-            }
-        }
         for filename in self.review_files.keys() {
             ensure!(
                 Path::new(filename)
@@ -118,7 +118,7 @@ impl Entry {
             );
         }
         ensure!(
-            self.resume.is_none() || self.output.is_some(),
+            self.resume.is_none() || self.output,
             "resume requires a Lua output hook"
         );
         let resume = self
@@ -130,29 +130,34 @@ impl Entry {
         let inferred = self.harness.is_none();
         let harness = self.harness.unwrap_or_else(|| executable.to_owned());
         check_name(&harness)?;
+        let mut executables = BTreeSet::new();
         for invocation in std::iter::once(&command)
             .chain(&review_command)
             .chain(&resume)
         {
             let exe = invocation.executable()?;
-            ensure!(
-                !known.contains(exe) || exe == harness,
-                "command uses {exe} but harness is {harness}"
-            );
+            executables.insert(exe.to_owned());
             ensure!(
                 !inferred || exe == executable,
                 "set harness explicitly when using different wrapper programs"
             );
         }
-        let name = key.or(self.name).unwrap_or_else(|| harness.clone());
+        let name = key
+            .as_str()
+            .map(str::to_owned)
+            .or(self.name)
+            .unwrap_or_else(|| harness.clone());
+        let hooks = (self.input || self.output).then(|| program.hooks(kind, key));
         check_name(&name)?;
         Ok((
             name,
             Agent {
                 harness,
+                executables,
                 command,
                 review_command,
                 resume: self.resume,
+                hooks,
                 input: self.input,
                 output: self.output,
                 review_files: self.review_files,
@@ -168,61 +173,126 @@ type Group = BTreeMap<String, Agent>;
 #[derive(Default)]
 pub struct Config {
     groups: BTreeMap<String, Group>,
-    known: BTreeSet<String>,
 }
 
 fn home_file() -> Result<PathBuf> {
     let home = env::home_dir().context("cannot determine home directory")?;
-    Ok(home.join(".config/cenacle/config.yaml"))
+    Ok(home.join(".config/cenacle/config.lua"))
+}
+
+fn check_legacy(path: &Path) -> Result<()> {
+    for ext in ["yaml", "yml", "jsonc"] {
+        let existing = path.with_extension(ext);
+        ensure!(
+            !existing.try_exists()?,
+            "migrate {} to {}. See the cenacle skill configuration guide",
+            existing.display(),
+            path.display()
+        );
+    }
+    Ok(())
 }
 
 pub fn init() -> Result<()> {
     let path = home_file()?;
+    let modules = path.parent().unwrap().join("harnesses");
+    check_legacy(&path)?;
     fs::create_dir_all(path.parent().unwrap())?;
-    for ext in ["yml", "jsonc"] {
-        let existing = path.with_extension(ext);
+    if let Ok(meta) = modules.symlink_metadata() {
         ensure!(
-            !existing.try_exists()?,
-            "cannot create {} while {} exists",
-            path.display(),
-            existing.display()
+            meta.is_dir(),
+            "expected a real directory at {}",
+            modules.display()
         );
     }
     let mut file =
         File::create_new(&path).with_context(|| format!("cannot create {}", path.display()))?;
-    file.write_all(STARTER.as_bytes())?;
+    if let Err(error) =
+        fs::create_dir_all(&modules).and_then(|()| file.write_all(STARTER.as_bytes()))
+    {
+        drop(file);
+        let _ = fs::remove_file(&path);
+        return Err(error).context("initializing configuration");
+    }
     println!(
-        "Created {}. Review the agent list before running council.",
+        "Created {}. Add your agents before running council. Reusable modules go in {}.",
+        path.display(),
+        modules.display()
+    );
+    Ok(())
+}
+
+// Bound source data before passing it to the memory-limited VM. Only ordinary
+// Lua files directly inside harnesses/ can be addressed by require.
+const SOURCE_LIMIT: u64 = 1024 * 1024;
+type Modules = BTreeMap<String, String>;
+
+fn read_source(path: &Path, remaining: &mut u64) -> Result<String> {
+    ensure!(
+        path.metadata()?.is_file(),
+        "expected a file at {}",
         path.display()
     );
+    let mut text = String::new();
+    File::open(path)?
+        .take(*remaining + 1)
+        .read_to_string(&mut text)
+        .with_context(|| format!("reading {}", path.display()))?;
+    *remaining = remaining
+        .checked_sub(text.len() as u64)
+        .context("configuration and modules exceed 1 MiB")?;
+    Ok(text)
+}
+
+fn load_modules(dir: &Path, modules: &mut Modules, remaining: &mut u64) -> Result<()> {
+    match dir.symlink_metadata() {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.into()),
+        Ok(meta) => ensure!(
+            meta.is_dir(),
+            "expected a real directory at {}",
+            dir.display()
+        ),
+    }
+    for item in fs::read_dir(dir)? {
+        let item = item?;
+        let path = item.path();
+        if path.extension().is_none_or(|ext| ext != "lua") {
+            continue;
+        }
+        ensure!(
+            item.file_type()?.is_file(),
+            "expected a regular module at {}",
+            path.display()
+        );
+        let id = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .context("invalid module filename")?;
+        check_name(id)?;
+        let name = format!("harnesses.{id}");
+        ensure!(
+            modules.len() < 256 || modules.contains_key(&name),
+            "too many harness modules"
+        );
+        modules.insert(name, read_source(&path, remaining)?);
+    }
     Ok(())
 }
 
 impl Config {
     pub fn load(explicit: Option<&Path>) -> Result<Self> {
         let mut config = Self::default();
-        // A calling harness can be absent from the user's roster. Recognize
-        // the starter IDs for exclusions without enabling any participants.
-        let starter = yaml::parse(STARTER)?;
-        config.known.extend(
-            starter["harnesses"]
-                .as_object()
-                .context("invalid starter")?
-                .keys()
-                .cloned(),
-        );
+        let mut modules = Modules::new();
         if let Some(path) = explicit {
-            ensure!(
-                config.apply_file(path)?,
-                "no configuration at {}",
-                path.display()
-            );
+            ensure!(path.try_exists()?, "no configuration at {}", path.display());
+            config.apply_file(path, &mut modules)?;
             return Ok(config);
         }
-        let mut found = config.apply(&home_file()?)?;
+        let mut found = config.apply(&home_file()?, &mut modules)?;
         let home = env::home_dir();
         for dir in env::current_dir()?.ancestors() {
-            if config.apply(&dir.join(".cenacle.yaml"))? {
+            if config.apply(&dir.join(".cenacle.lua"), &mut modules)? {
                 found = true;
                 break;
             }
@@ -232,7 +302,7 @@ impl Config {
         }
         ensure!(
             found,
-            "no configuration found. Run 'cenacle init' or create .cenacle.yaml"
+            "no configuration found. Run 'cenacle init' or create .cenacle.lua"
         );
         Ok(config)
     }
@@ -244,15 +314,9 @@ impl Config {
         name: Option<&str>,
         resumes: &BTreeMap<String, String>,
     ) -> Result<Group> {
+        // The parent may run a harness absent from every task type.
         for id in excluded {
-            ensure!(
-                self.known.contains(id)
-                    || self
-                        .groups
-                        .values()
-                        .any(|group| group.values().any(|agent| agent.harness == *id)),
-                "invalid value for --from: {id:?}. Expected a built-in or configured harness"
-            );
+            check_name(id).with_context(|| format!("invalid value for --from: {id:?}"))?;
         }
         let mut agents = self.groups.remove(kind).with_context(|| {
             let names = self
@@ -265,6 +329,7 @@ impl Config {
         })?;
         agents.retain(|key, agent| {
             !excluded.contains(&agent.harness)
+                && !excluded.iter().any(|id| agent.executables.contains(id))
                 && name.is_none_or(|wanted| key == wanted)
                 && (resumes.is_empty() || resumes.contains_key(key))
         });
@@ -290,78 +355,64 @@ impl Config {
         Ok(agents)
     }
 
-    fn apply(&mut self, path: &Path) -> Result<bool> {
-        for ext in ["yaml", "yml", "jsonc"] {
-            if self.apply_file(&path.with_extension(ext))? {
-                return Ok(true);
-            }
+    fn apply(&mut self, path: &Path, modules: &mut Modules) -> Result<bool> {
+        if !path.try_exists()? {
+            check_legacy(path)?;
+            return Ok(false);
         }
-        Ok(false)
-    }
-
-    fn apply_file(&mut self, file: &Path) -> Result<bool> {
-        let content = match fs::read_to_string(file) {
-            Ok(text) => text,
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
-            Err(e) => return Err(e).with_context(|| format!("reading {}", file.display())),
-        };
-        let parsed = if file.extension().is_some_and(|ext| ext == "jsonc") {
-            jsonc::parse(&content)
-        } else {
-            yaml::parse(&content)
-        };
-        parsed
-            .and_then(|value| self.merge(value))
-            .with_context(|| format!("invalid config {}", file.display()))?;
+        self.apply_file(path, modules)?;
         Ok(true)
     }
 
-    fn merge(&mut self, value: Value) -> Result<()> {
-        let Value::Object(mut layer) = value else {
-            bail!("expected a configuration mapping");
-        };
-        // Anchors are expanded per document. Definitions alone never start agents.
-        if let Some(definitions) = layer.remove("harnesses") {
-            let Value::Object(defs) = definitions else {
-                bail!("expected a harnesses mapping");
-            };
-            for (id, value) in defs {
-                check_name(&id)?;
-                let entry: Entry = serde_json::from_value(value)
-                    .with_context(|| format!("invalid harness {id}"))?;
-                let (_, agent) = entry
-                    .resolve(Some(id.clone()), &self.known)
-                    .with_context(|| format!("invalid harness {id}"))?;
-                self.known.insert(agent.harness);
-            }
-        }
+    fn apply_file(&mut self, file: &Path, modules: &mut Modules) -> Result<()> {
+        let context = || format!("invalid config {}", file.display());
+        let mut remaining = SOURCE_LIMIT;
+        let source = read_source(file, &mut remaining).with_context(context)?;
+        let dir = file.parent().unwrap_or(Path::new(".")).join("harnesses");
+        load_modules(&dir, modules, &mut remaining).with_context(context)?;
+        ensure!(
+            source.len() + modules.values().map(String::len).sum::<usize>()
+                <= SOURCE_LIMIT as usize,
+            "invalid config {}: configuration and modules exceed 1 MiB",
+            file.display()
+        );
+        let program = Program::load(
+            json!({"path":file.to_string_lossy(), "source":source, "modules":modules}),
+        )
+        .with_context(context)?;
+        self.merge(&program).with_context(context)
+    }
+
+    fn merge(&mut self, program: &Rc<Program>) -> Result<()> {
+        let layer = program
+            .metadata()
+            .as_object()
+            .context("expected task types keyed by name")?;
         for (kind, entries) in layer {
-            check_name(&kind)?;
+            check_name(kind)?;
             let group = self.groups.entry(kind.clone()).or_default();
+            let resolve = |key: Value, value: &Value| -> Result<(String, Agent)> {
+                let item: Entry = serde_json::from_value(value.clone())?;
+                item.resolve(kind, key, program)
+            };
             match entries {
                 Value::Object(map) => {
                     for (name, entry) in map {
-                        check_name(&name)?;
-                        if entry.is_null() {
-                            group.remove(&name);
+                        check_name(name)?;
+                        if entry == false {
+                            group.remove(name);
                         } else {
-                            let context = || format!("invalid entry {kind}.{name}");
-                            let item: Entry =
-                                serde_json::from_value(entry).with_context(context)?;
-                            let (_, agent) = item
-                                .resolve(Some(name.clone()), &self.known)
-                                .with_context(context)?;
-                            group.insert(name, agent);
+                            let (_, agent) = resolve(json!(name), entry)
+                                .with_context(|| format!("invalid entry {kind}.{name}"))?;
+                            group.insert(name.clone(), agent);
                         }
                     }
                 }
                 Value::Array(list) => {
                     let mut seen = BTreeSet::new();
-                    for (index, entry) in list.into_iter().enumerate() {
-                        let context = || format!("invalid entry {kind}[{index}]");
-                        let item: Entry = serde_json::from_value(entry).with_context(context)?;
-                        let (name, agent) =
-                            item.resolve(None, &self.known).with_context(context)?;
+                    for (index, entry) in list.iter().enumerate() {
+                        let (name, agent) = resolve(json!(index + 1), entry)
+                            .with_context(|| format!("invalid entry {kind}[{}]", index + 1))?;
                         ensure!(seen.insert(name.clone()), "duplicate agent {kind}.{name}");
                         group.insert(name, agent);
                     }
