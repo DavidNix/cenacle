@@ -10,7 +10,9 @@ Codex workspace-write and OpenCode build examples default to exclusive.
 The other examples default to parallel. Each factory calls
 `check_options(opts, schema)` before building its command. Keep the schema in
 sync when adding options. Use Lua assertions for supported values or model
-allowlists that you maintain locally.
+allowlists that you maintain locally. Each `sample_events` list represents
+one synthetic successful response for `cenacle validate`. Keep these examples
+free of secrets and real session IDs.
 
 ## harnesses/codex.lua
 
@@ -32,6 +34,10 @@ return function(opts)
       .. " --ephemeral --json --color never --sandbox read-only --skip-git-repo-check -",
     concurrency = opts.concurrency or (sandbox == "workspace-write" and "exclusive" or "parallel"),
     instructions = opts.instructions,
+    sample_events = {
+      { type = "thread.started", thread_id = "test-1" },
+      { type = "item.completed", item = { type = "agent_message", text = "ok" } },
+    },
     output = function(event)
       if event.type == "thread.started" then
         return { session_id = event.thread_id }
@@ -67,6 +73,10 @@ return function(opts)
     input = function(prompt)
       return { event = "user", message = { content = prompt } }
     end,
+    sample_events = {
+      { event = "init", conversation_id = "test-1" },
+      { event = "result", result = { status = "SUCCESS", response = "ok" } },
+    },
     output = function(event)
       if event.event == "init" then
         return { session_id = event.conversation_id }
@@ -106,6 +116,9 @@ return function(opts)
     },
     concurrency = opts.concurrency or (mode == "build" and "exclusive" or "parallel"),
     instructions = opts.instructions,
+    sample_events = {
+      { type = "text", sessionID = "test-1", part = { text = "ok" } },
+    },
     output = function(event)
       if event.type == "error" then
         local data = event.error and event.error.data
@@ -135,6 +148,9 @@ return function(opts)
     resume = command .. " --resume {session_id}",
     review_command = base .. " --no-session-persistence --strict-mcp-config --tools ''",
     instructions = opts.instructions,
+    sample_events = {
+      { session_id = "test-1", result = "ok" },
+    },
     output = function(event)
       if event.is_error then return { error = event.result or "Claude failed" } end
       return { session_id = event.session_id, answer = event.result, usage = event.usage }
@@ -163,6 +179,10 @@ return function(opts)
     concurrency = opts.concurrency,
     resume = base .. " reopen {session_id}",
     input = function(prompt) return { question = prompt } end,
+    sample_events = {
+      { started = { id = "test-1" } },
+      { done = { text = "ok" } },
+    },
     output = function(event)
       if event.failure then return { error = event.failure } end
       if event.started then return { session_id = event.started.id } end

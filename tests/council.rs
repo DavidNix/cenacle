@@ -1608,3 +1608,167 @@ fn documented_factories_reject_unknown_and_mistyped_options() {
     }
     f.no_calls();
 }
+
+#[test]
+fn validate_checks_documented_modules_across_all_types_without_starting_harnesses() {
+    let f = Fixture::new();
+    f.install_examples();
+    let result = report(f.command().arg("validate").output().unwrap(), 0);
+    assert_eq!(result["valid"], true);
+    assert_eq!(result["diagnostics"], json!([]));
+    assert_eq!(result["types"]["build"], json!(["codex", "opencode"]));
+    assert_eq!(result["types"]["plan"].as_array().unwrap().len(), 4);
+    assert!(
+        result["unchecked"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("model_availability"))
+    );
+    f.no_calls();
+}
+
+#[test]
+fn validate_reports_discovery_lua_and_factory_errors_as_json() {
+    let f = Fixture::new();
+    let validate = || report(f.command().arg("validate").output().unwrap(), 1);
+    assert_eq!(validate()["diagnostics"][0]["code"], "config_discovery");
+    f.init();
+    let empty = report(f.command().arg("validate").output().unwrap(), 0);
+    assert_eq!(empty["valid"], true);
+    assert_eq!(empty["diagnostics"][0]["code"], "no_agents");
+    f.configure("return {");
+    let invalid = validate();
+    assert_eq!(invalid["valid"], false);
+    assert_eq!(invalid["diagnostics"][0]["code"], "invalid_config");
+    assert!(
+        invalid["diagnostics"][0]["file"]
+            .as_str()
+            .unwrap()
+            .ends_with(".cenacle.lua")
+    );
+    recipes::install(&f.project, &["codex"]);
+    f.configure(r#"return {plan = {one = require("harnesses.codex"){modle = "oops"}}}"#);
+    let error = validate();
+    assert!(
+        error["diagnostics"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("unknown option modle")
+    );
+    f.no_calls();
+}
+
+#[test]
+fn validate_checks_executables_after_project_overrides_and_honors_explicit_config() {
+    let f = Fixture::new();
+    f.init();
+    fs::write(
+        f.home.path().join(".config/cenacle/config.lua"),
+        r#"
+        return {test = {stale = {command = "missing"}, override = {command = "also-missing"}}}
+    "#,
+    )
+    .unwrap();
+    f.configure(r#"return {test = {stale = false, override = {command = "codex"}}}"#);
+    let result = report(f.command().arg("validate").output().unwrap(), 0);
+    assert_eq!(result["files"].as_array().unwrap().len(), 2);
+    assert_eq!(result["types"], json!({"test":["override"]}));
+    assert_eq!(result["diagnostics"], json!([]));
+    f.configure("error('project config must not run')");
+    fs::write(
+        f.project.join("src/only.lua"),
+        r#"return {other = { {command = "/bin/cat"} }}"#,
+    )
+    .unwrap();
+    let result = report(
+        f.command()
+            .args(["validate", "--config", "only.lua"])
+            .output()
+            .unwrap(),
+        0,
+    );
+    assert_eq!(result["files"], json!(["only.lua"]));
+    assert_eq!(result["types"], json!({"other":["cat"]}));
+    f.no_calls();
+}
+
+#[test]
+fn validate_collects_schema_and_executable_errors_across_tasks() {
+    let f = Fixture::new();
+    fs::write(f.home.path().join("bin/noexec"), "not executable").unwrap();
+    f.configure(
+        r#"return {
+        build = { broken = { command = "codex", concurrency = "sometimes" } },
+        plan = {
+            no_command = {sandbox = "invalid"},
+            tools = {
+                harness = "tool", command = "noexec", resume = "missing-resume {session_id}",
+                review_command = "missing-critique",
+                output = function(event) return event end,
+                sample_events = {{ answer = "ok", session_id = "test" }},
+            },
+        },
+        check = { present = {command = "claude"} },
+    }"#,
+    );
+    let result = report(f.command().arg("validate").output().unwrap(), 1);
+    let diagnostics = result["diagnostics"].as_array().unwrap();
+    assert_eq!(diagnostics.len(), 5, "{result}");
+    assert_eq!(diagnostics[0]["code"], "invalid_entry");
+    assert_eq!(diagnostics[0]["type"], "build");
+    assert_eq!(diagnostics[0]["agent"], "broken");
+    assert_eq!(diagnostics[1]["agent"], "no_command");
+    for (issue, field) in diagnostics[2..]
+        .iter()
+        .zip(["command", "review_command", "resume"])
+    {
+        assert_eq!(issue["code"], "executable_unavailable");
+        assert_eq!(issue["severity"], "error");
+        assert_eq!(issue["type"], "plan");
+        assert_eq!(issue["agent"], "tools");
+        assert_eq!(issue["field"], field);
+        assert!(issue["file"].as_str().unwrap().ends_with(".cenacle.lua"));
+    }
+    f.no_calls();
+}
+
+#[test]
+fn validate_exercises_input_and_sample_streams_with_the_real_session_decoder() {
+    let f = Fixture::new();
+    f.configure(r#"return {audit = {
+        bad_input = {command = "codex", input = function() return 1 end},
+        bad_output = {command = "agy", output = function() return {anser = "typo"} end, sample_events = {{}}},
+        no_id = {
+            command = "claude", resume = "claude --resume {session_id}",
+            output = function(event) return {answer = event.text} end,
+            sample_events = {{text = "ok"}},
+        },
+        unchecked = {command = "opencode", output = function() error("do not invent events") end},
+    }}"#);
+    let result = report(f.command().arg("validate").output().unwrap(), 1);
+    let diagnostics = result["diagnostics"].as_array().unwrap();
+    assert_eq!(diagnostics.len(), 4, "{result}");
+    assert_eq!(diagnostics[0]["code"], "invalid_input");
+    assert_eq!(diagnostics[1]["code"], "invalid_output");
+    assert!(
+        diagnostics[1]["message"]
+            .as_str()
+            .unwrap()
+            .contains("unknown field")
+    );
+    assert!(
+        diagnostics[2]["message"]
+            .as_str()
+            .unwrap()
+            .contains("missing session ID")
+    );
+    assert_eq!(diagnostics[3]["code"], "output_untested");
+    assert_eq!(diagnostics[3]["severity"], "warning");
+    f.configure(
+        r#"return {audit = {one = {command = "codex", output = function() return nil end}}}"#,
+    );
+    let result = report(f.command().arg("validate").output().unwrap(), 0);
+    assert_eq!(result["diagnostics"][0]["code"], "output_untested");
+    assert_eq!(result["valid"], true);
+    f.no_calls();
+}

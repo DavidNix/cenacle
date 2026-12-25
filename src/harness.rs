@@ -43,10 +43,10 @@ impl Agent {
     pub fn prepare(self, review_plan: bool, resume_id: Option<String>) -> Result<Call> {
         let resume = if review_plan { None } else { self.resume };
         let invocation = if let Some(id) = &resume_id {
-            let template = resume
-                .as_deref()
-                .context("no session configured for this agent")?;
-            Invocation::resume(template, id)?
+            resume
+                .as_ref()
+                .context("no session configured for this agent")?
+                .bind(id)?
         } else if review_plan {
             self.review_command.unwrap_or(self.command)
         } else {
@@ -70,7 +70,7 @@ impl Agent {
             hooks: self.hooks.map(|h| h.open()).transpose()?,
             input: self.input,
             output: self.output,
-            resume,
+            resume: resume.map(|r| r.template.command),
             resume_id,
         })
     }

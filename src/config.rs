@@ -11,6 +11,10 @@ use serde_json::{Value, json};
 
 use crate::lua::{Hooks, Program};
 
+mod validate;
+use validate::Diagnostic;
+pub use validate::validate;
+
 const STARTER: &str = include_str!("starter.lua");
 
 #[derive(Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -33,6 +37,7 @@ struct Entry {
     input: bool,
     #[serde(default)]
     output: bool,
+    sample_events: Option<Vec<Value>>,
     #[serde(default)]
     review_files: BTreeMap<String, String>,
     instructions: Option<String>,
@@ -57,24 +62,6 @@ impl Invocation {
         Ok(Self { command, argv })
     }
 
-    pub fn resume(template: &str, id: &str) -> Result<Self> {
-        // A validated ID has no shell syntax. A whole argument keeps it
-        // separate from options, executable names and other arguments.
-        crate::session::check_id(id)?;
-        let mut invocation = Self::parse(template.to_owned())?;
-        let slot = invocation.argv[1..]
-            .iter_mut()
-            .find(|arg| *arg == "{session_id}")
-            .context("resume requires a standalone {session_id} argument")?;
-        ensure!(
-            template.matches("{session_id}").count() == 1,
-            "resume requires exactly one {{session_id}}"
-        );
-        *slot = id.to_owned();
-        invocation.command = template.replace("{session_id}", id);
-        Ok(invocation)
-    }
-
     fn executable(&self) -> Result<&str> {
         Path::new(&self.argv[0])
             .file_name()
@@ -83,12 +70,56 @@ impl Invocation {
     }
 }
 
+// Keep the parsed template so validation and dispatch inspect the same argv.
+// The ID can replace only one whole argument after the executable.
+pub struct Resume {
+    pub template: Invocation,
+    slot: usize,
+}
+
+impl Resume {
+    fn parse(command: String) -> Result<Self> {
+        let template = Invocation::parse(command)?;
+        let slot = template
+            .argv
+            .iter()
+            .enumerate()
+            .skip(1)
+            .find(|(_, arg)| *arg == "{session_id}")
+            .map(|(i, _)| i)
+            .context("resume requires a standalone {session_id} argument")?;
+        ensure!(
+            template.command.matches("{session_id}").count() == 1
+                && template
+                    .argv
+                    .iter()
+                    .filter(|arg| *arg == "{session_id}")
+                    .count()
+                    == 1,
+            "resume requires exactly one {{session_id}}"
+        );
+        Ok(Self { template, slot })
+    }
+
+    pub fn bind(&self, id: &str) -> Result<Invocation> {
+        crate::session::check_id(id)?;
+        let mut argv = self.template.argv.clone();
+        argv[self.slot] = id.to_owned();
+        Ok(Invocation {
+            command: self.template.command.replace("{session_id}", id),
+            argv,
+        })
+    }
+}
+
 pub struct Agent {
+    file: String,
+    sample_events: Option<Vec<Value>>,
     pub harness: String,
     executables: BTreeSet<String>,
     pub command: Invocation,
     pub review_command: Option<Invocation>,
-    pub resume: Option<String>,
+    pub resume: Option<Resume>,
     pub input: bool,
     pub output: bool,
     pub hooks: Option<Hooks>,
@@ -110,7 +141,13 @@ fn check_name(name: &str) -> Result<()> {
 }
 
 impl Entry {
-    fn resolve(self, kind: &str, key: Value, program: &Rc<Program>) -> Result<(String, Agent)> {
+    fn resolve(
+        self,
+        file: &str,
+        kind: &str,
+        key: Value,
+        program: &Rc<Program>,
+    ) -> Result<(String, Agent)> {
         ensure!(
             !key.is_string() || self.name.is_none(),
             "use name only for list entries"
@@ -129,11 +166,13 @@ impl Entry {
             self.resume.is_none() || self.output,
             "resume requires a Lua output hook"
         );
-        let resume = self
-            .resume
-            .as_deref()
-            .map(|cmd| Invocation::resume(cmd, "preview"))
-            .transpose()?;
+        if let Some(events) = &self.sample_events {
+            ensure!(
+                self.output && !events.is_empty(),
+                "sample_events requires an output hook and a nonempty event list"
+            );
+        }
+        let resume = self.resume.map(Resume::parse).transpose()?;
         let executable = command.executable()?;
         let inferred = self.harness.is_none();
         let harness = self.harness.unwrap_or_else(|| executable.to_owned());
@@ -141,7 +180,7 @@ impl Entry {
         let mut executables = BTreeSet::new();
         for invocation in std::iter::once(&command)
             .chain(&review_command)
-            .chain(&resume)
+            .chain(resume.as_ref().map(|r| &r.template))
         {
             let exe = invocation.executable()?;
             executables.insert(exe.to_owned());
@@ -160,11 +199,13 @@ impl Entry {
         Ok((
             name,
             Agent {
+                file: file.to_owned(),
+                sample_events: self.sample_events,
                 harness,
                 executables,
                 command,
                 review_command,
-                resume: self.resume,
+                resume,
                 hooks,
                 input: self.input,
                 output: self.output,
@@ -181,6 +222,8 @@ type Group = BTreeMap<String, Agent>;
 #[derive(Default)]
 pub struct Config {
     groups: BTreeMap<String, Group>,
+    files: Vec<String>,
+    diagnostics: Vec<Diagnostic>,
 }
 
 fn home_file() -> Result<PathBuf> {
@@ -288,31 +331,70 @@ fn load_modules(dir: &Path, modules: &mut Modules, remaining: &mut u64) -> Resul
     Ok(())
 }
 
+fn discover(explicit: Option<&Path>) -> Result<Vec<PathBuf>> {
+    if let Some(path) = explicit {
+        ensure!(path.try_exists()?, "no configuration at {}", path.display());
+        return Ok(vec![path.to_owned()]);
+    }
+    let mut files = Vec::new();
+    let personal = home_file()?;
+    if personal.try_exists()? {
+        files.push(personal);
+    } else {
+        check_legacy(&personal)?;
+    }
+    let home = env::home_dir();
+    for dir in env::current_dir()?.ancestors() {
+        let project = dir.join(".cenacle.lua");
+        if project.try_exists()? {
+            files.push(project);
+            break;
+        }
+        check_legacy(&project)?;
+        if dir.join(".git").try_exists()? || Some(dir) == home.as_deref() {
+            break;
+        }
+    }
+    ensure!(
+        !files.is_empty(),
+        "no configuration found. Run 'cenacle init' or create .cenacle.lua"
+    );
+    Ok(files)
+}
+
 impl Config {
+    // Council and validate share one loader. Never dispatch a partial roster.
     pub fn load(explicit: Option<&Path>) -> Result<Self> {
-        let mut config = Self::default();
-        let mut modules = Modules::new();
-        if let Some(path) = explicit {
-            ensure!(path.try_exists()?, "no configuration at {}", path.display());
-            config.apply_file(path, &mut modules)?;
-            return Ok(config);
+        let config = Self::read(explicit);
+        if let Some(error) = config.diagnostics.first() {
+            bail!("{}", error.message);
         }
-        let mut found = config.apply(&home_file()?, &mut modules)?;
-        let home = env::home_dir();
-        for dir in env::current_dir()?.ancestors() {
-            if config.apply(&dir.join(".cenacle.lua"), &mut modules)? {
-                found = true;
-                break;
-            }
-            if dir.join(".git").try_exists()? || Some(dir) == home.as_deref() {
-                break;
-            }
-        }
-        ensure!(
-            found,
-            "no configuration found. Run 'cenacle init' or create .cenacle.lua"
-        );
         Ok(config)
+    }
+
+    fn read(explicit: Option<&Path>) -> Self {
+        let mut config = Self::default();
+        let files = match discover(explicit) {
+            Ok(files) => files,
+            Err(error) => {
+                let mut issue = Diagnostic::error("config_discovery", format!("{error:#}"));
+                issue.file = explicit.map(|path| path.display().to_string());
+                config.diagnostics.push(issue);
+                return config;
+            }
+        };
+        let mut modules = Modules::new();
+        for file in files {
+            let path = file.display().to_string();
+            config.files.push(path.clone());
+            if let Err(error) = config.apply_file(&file, &mut modules) {
+                let mut issue = Diagnostic::error("invalid_config", format!("{error:#}"));
+                issue.file = Some(path);
+                config.diagnostics.push(issue);
+                break;
+            }
+        }
+        config
     }
 
     pub fn select(
@@ -373,15 +455,6 @@ impl Config {
         Ok(agents)
     }
 
-    fn apply(&mut self, path: &Path, modules: &mut Modules) -> Result<bool> {
-        if !path.try_exists()? {
-            check_legacy(path)?;
-            return Ok(false);
-        }
-        self.apply_file(path, modules)?;
-        Ok(true)
-    }
-
     fn apply_file(&mut self, file: &Path, modules: &mut Modules) -> Result<()> {
         let context = || format!("invalid config {}", file.display());
         let mut remaining = SOURCE_LIMIT;
@@ -398,10 +471,11 @@ impl Config {
             json!({"path":file.to_string_lossy(), "source":source, "modules":modules}),
         )
         .with_context(context)?;
-        self.merge(&program).with_context(context)
+        self.merge(&file.to_string_lossy(), &program)
+            .with_context(context)
     }
 
-    fn merge(&mut self, program: &Rc<Program>) -> Result<()> {
+    fn merge(&mut self, file: &str, program: &Rc<Program>) -> Result<()> {
         let layer = program
             .metadata()
             .as_object()
@@ -409,34 +483,46 @@ impl Config {
         for (kind, entries) in layer {
             check_name(kind)?;
             let group = self.groups.entry(kind.clone()).or_default();
-            let resolve = |key: Value, value: &Value| -> Result<(String, Agent)> {
+            let mut seen = BTreeSet::new();
+            let mut insert = |key: Value, value: &Value| -> Result<()> {
+                if let Some(name) = key.as_str() {
+                    check_name(name)?;
+                    // A tombstone or invalid replacement masks the inherited executable.
+                    group.remove(name);
+                    if value == false {
+                        return Ok(());
+                    }
+                }
                 ensure!(
                     value.get("writes").is_none(),
                     "replace writes = true with concurrency = \"exclusive\" and omit writes = false"
                 );
                 let item: Entry = serde_json::from_value(value.clone())?;
-                item.resolve(kind, key, program)
+                let (name, agent) = item.resolve(file, kind, key, program)?;
+                ensure!(seen.insert(name.clone()), "duplicate agent {kind}.{name}");
+                group.insert(name, agent);
+                Ok(())
+            };
+            let mut record = |name: &str, err: anyhow::Error| {
+                let message =
+                    format!("invalid config {file}: invalid entry {kind}.{name}: {err:#}");
+                self.diagnostics
+                    .push(Diagnostic::error("invalid_entry", message).at(file, kind, name));
             };
             match entries {
                 Value::Object(map) => {
                     for (name, entry) in map {
-                        check_name(name)?;
-                        if entry == false {
-                            group.remove(name);
-                        } else {
-                            let (_, agent) = resolve(json!(name), entry)
-                                .with_context(|| format!("invalid entry {kind}.{name}"))?;
-                            group.insert(name.clone(), agent);
+                        if let Err(e) = insert(json!(name), entry) {
+                            record(name, e);
                         }
                     }
                 }
                 Value::Array(list) => {
-                    let mut seen = BTreeSet::new();
                     for (index, entry) in list.iter().enumerate() {
-                        let (name, agent) = resolve(json!(index + 1), entry)
-                            .with_context(|| format!("invalid entry {kind}[{}]", index + 1))?;
-                        ensure!(seen.insert(name.clone()), "duplicate agent {kind}.{name}");
-                        group.insert(name, agent);
+                        if let Err(e) = insert(json!(index + 1), entry) {
+                            let position = format!("[{}]", index + 1);
+                            record(entry["name"].as_str().unwrap_or(&position), e);
+                        }
                     }
                 }
                 _ => bail!("type {kind:?} must contain named entries or a list of commands"),

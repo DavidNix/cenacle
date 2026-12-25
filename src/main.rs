@@ -29,6 +29,12 @@ struct Cli {
 enum Command {
     /// Create ~/.config/cenacle/config.lua and an empty harnesses/ directory
     Init,
+    /// Validate all configured agents and print JSON diagnostics without launching harnesses
+    Validate {
+        /// Read only this file, bypassing both home and project configuration
+        #[arg(long, value_name = "FILE")]
+        config: Option<PathBuf>,
+    },
     /// Ask matching agents in other harnesses and return their answers as JSON
     Council(Request),
 }
@@ -253,6 +259,7 @@ async fn council(mut request: Request) -> Result<ExitCode> {
 async fn main() -> Result<ExitCode> {
     match Cli::parse().command {
         Command::Init => config::init()?,
+        Command::Validate { config } => return config::validate(config.as_deref()),
         Command::Council(request) => {
             // Keep each Lua state on this thread while processes run concurrently.
             return tokio::task::LocalSet::new()
