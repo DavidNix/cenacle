@@ -15,9 +15,11 @@ agent owns the conversation and synthesizes the results.
 - Creating a plan and reviewing an existing plan use the same planner role.
   Plan reviews are critique-only and run outside the checkout. Code reviews
   use the reviewer role.
-- Type names come from YAML. Reserve `harnesses` for shared definitions. Merge home and
-  project entries by type and name. Run complete commands without injecting
-  flags. Keep the YAML starter and the cenacle skill reference in sync.
+- Use Lua for the home and project configurations. Merge entries by task
+  type and agent name. Run complete commands without injecting flags.
+- Keep `cenacle init` harness-neutral. It creates an empty configuration and
+  a module directory. Keep the single skill to Markdown with setup and
+  harness references. Exercise the documented recipes in offline tests.
 - Keep coordination to a single request and its responses. Persistent
   orchestration state and execution graphs are out of scope. The parent
   retains each native session ID and explicitly selects agents to resume.
