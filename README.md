@@ -15,11 +15,10 @@ routing. The project is inspired by [Jam Session](https://jamsession.jamon.dev/)
 
 ## Install
 
-Build with Rust, Cargo, a C compiler and the development files for LibYAML
-and Lua 5.4 or 5.5. On macOS use `brew install libyaml lua`. On Debian or Ubuntu
-install `build-essential libyaml-dev liblua5.4-dev`. For nonstandard prefixes
-set `LIBYAML_DIR` and `LUA_DIR` to the directories containing `include` and
-`lib`. The CLI embeds Lua and runs snippets in-process.
+Build with Rust, Cargo, a C compiler and the development files for Lua
+5.4 or 5.5. On macOS use `brew install lua`. On Debian or Ubuntu install
+`build-essential liblua5.4-dev`. For a nonstandard prefix set `LUA_DIR`
+to the directory containing `include` and `lib`. The CLI runs Lua in-process.
 
 Install Node.js and npm to use the [Skills CLI](https://github.com/vercel-labs/skills).
 From this checkout, install Cenacle and the [cenacle skill](skills/cenacle/SKILL.md)
@@ -38,87 +37,80 @@ Claude Code. The CLI subcommand remains `cenacle council`.
 
 ## Configure the participants
 
-Ask `$cenacle initialize my config` or run `cenacle init`. This creates
-`~/.config/cenacle/config.yaml` using the [starter YAML](config.example.yaml).
-It refuses to overwrite existing settings. Keep only the harnesses you
-want to use, sign in to them, and inspect the preview before a live run.
+Ask `$cenacle initialize my config` and specify the harnesses and models
+you want. For manual setup, start with the
+[configuration guide](skills/cenacle/references/create-config.md).
 
-```sh
-cenacle council --from codex --type plan --dry-run
+1. Run `cenacle init` for a new personal configuration. It creates
+   `~/.config/cenacle/config.lua` with empty `plan`, `review` and `build`
+   tables and a sibling `harnesses/` directory. No agents are enabled.
+   It refuses to overwrite existing settings.
+2. Copy the [recipes](skills/cenacle/references/harnesses.md) for your
+   participants into `harnesses/`, or define commands inline. The skill
+   includes examples for Codex, Antigravity, OpenCode and Claude Code.
+   All harness names, model choices, flags and protocols live in config.
+3. Edit `config.lua` and preview the result with your actual caller.
+   For example, run `cenacle council --from codex --type plan --dry-run`.
+
+With the Codex and Antigravity modules installed, a roster can look like this.
+
+```lua
+local codex = require("harnesses.codex")
+local agy = require("harnesses.agy")
+local readonly = codex { model = "gpt-6-luna", effort = "low" }
+local planner = agy { model = "gemini-helium-low" }
+
+return {
+  plan = { codex = readonly, agy = planner },
+  review = { codex = readonly, agy = planner },
+  build = { codex = codex { sandbox = "workspace-write" } },
+  ["release-notes"] = { editor = planner },
+}
 ```
 
-In YAML, `harnesses` holds shared definitions. Every other top-level key is
-a task type. The starter has `plan`, `review` and `build`. Add your own types
-and harnesses entirely in configuration. This example reuses one definition
-for three types and changes only the instructions for code review.
+Every top-level key is a task type. To add a new harness, supply a complete
+command and any protocol hooks in Lua. For a plain-text program,
+`return { review = { localcheck = { command = "my-agent --read-only" } } }`
+works on its own. Cenacle splits POSIX-quoted words into arguments and launches
+the program directly. Shell operators and environment variables stay literal.
+Set `writes = true` for agents that can edit the checkout. Writers run alone.
+Permissions come from the command itself.
 
-```yaml
-harnesses:
-  claude: &claude
-    command: claude -p --permission-mode plan --output-format json
-    resume: claude -p --permission-mode plan --output-format json --resume {session_id}
-    output: |
-      if event.is_error then return { error = event.result } end
-      return { session_id = event.session_id, answer = event.result }
-
-plan:
-  claude: *claude
-review:
-  regressions:
-    <<: *claude
-    instructions: Look for regressions in the supplied diff.
-release-notes:
-  editor: *claude
-```
-
-Only `command` is required. Cenacle splits POSIX-quoted words into arguments
-and launches the program directly. Include every flag. Shell operators and
-environment variables stay literal. Harness identity defaults to the executable
-filename. Set `harness` explicitly on wrappers to preserve exclusions.
-
-Plain text passes through unchanged. Optional `input` Lua receives `prompt`.
-Optional `output` Lua receives each decoded JSON event. A hook can return a
-session ID in one event and the final answer in another. Returning nil ignores
-a progress event. See the [configuration guide](skills/cenacle/references/create-config.md)
-for the hook contract, resource limits and a new harness example. The starter
-includes [Codex](https://developers.openai.com/codex/noninteractive/),
-[Claude Code](https://code.claude.com/docs/en/cli-reference),
-[Antigravity](https://antigravity.google/docs/cli/headless/) and
-[OpenCode](https://opencode.ai/docs/cli/).
-
-Set `writes: true` for an agent that may edit the checkout. Such an agent
-must run alone. The actual command determines its permissions.
-
-For an isolated roster, pass `--config FILE` to `cenacle council`. This loads
-only that file and fails if it is missing. It leaves the harnesses' own
-account settings intact.
+By default Cenacle sends the prompt on stdin and returns stdout as text.
+Optional `input(prompt)` and `output(event)` functions handle structured
+protocols. Each JSON value on stdout goes to the output function. It can
+return a session ID and an answer in separate events. Returning `nil`
+ignores an event. Each agent has an isolated Lua environment for the turn.
 
 ### Project overrides
 
-Cenacle reads the home file and the nearest `.cenacle.yaml` from the current
-directory up through the Git root or home directory. It takes one file per
-location in the order `.yaml`, `.yml`, `.jsonc`. Existing JSONC files remain
-readable. When migrating, add explicit hooks for structured input and output,
-rename the starter `implement` category to `build` and review persistence flags.
+Cenacle loads the home config and the nearest `.cenacle.lua` from the current
+directory up through the Git root or home directory. Each project entry
+replaces the whole home entry with the same type and name, including hooks,
+permissions and resume settings. Omitted names survive. Use `false` to
+remove an inherited agent. For example, this project drops one reviewer
+and leaves all planners intact.
 
-Entries merge by type and agent name. A project entry replaces the whole
-home entry, including hooks, command, permissions and resume settings.
-Lists merge by name too. Omitted names survive. Use `null` to remove one.
-Anchors and `<<` merges are local to a single file. For example, the following
-project removes one reviewer while keeping all planners.
-
-```yaml
-review:
-  agy: null
+```lua
+return { review = { agy = false } }
 ```
+
+A project can import home modules or define its own in an adjacent
+`harnesses/` directory. Local modules take priority for the project layer.
+For an isolated roster, pass `--config FILE` to `cenacle council`. This loads
+only that file and its adjacent modules. The harnesses keep their own account
+settings. Existing YAML and JSONC users should
+[migrate to Lua](skills/cenacle/references/create-config.md#migrating-yaml-or-jsonc).
+Discovery reports legacy files that have no Lua replacement.
 
 ## Run a council
 
 **Treat project configurations as executable code.** A project can change the
-commands and recipients. Inspect the preview's `argv`, hooks, instructions
-and writer status. Preview checks Lua syntax without running snippets or
-harnesses. It cannot check authentication, installation or whether a command
-honors its permissions.
+commands and recipients. Preview evaluates the configuration in a restricted
+Lua VM without starting processes or calling the selected input and output
+functions. Inspect `argv`, hook flags, instructions and writer status. Read
+the actual functions in the source. Preview cannot verify authentication,
+installation or whether a command honors its permissions.
 Live calls can consume quota and send project material to external providers.
 
 ```sh
@@ -128,7 +120,7 @@ cenacle council --from codex,claude --review-plan --dry-run
 # Critique the existing plan with those same exclusions.
 cenacle council --from codex,claude --review-plan < PLAN.md
 
-# Draft a new plan with the starter Antigravity planner.
+# Draft a new plan with the configured Antigravity planner.
 cenacle council --from codex --type plan --agent agy 'Plan the migration.'
 
 # Review code.
@@ -144,8 +136,11 @@ cenacle council --from claude --type build --agent codex \
 
 List the caller first in `--from`. Repeat the flag, use commas, or set
 `CENACLE_FROM=codex,claude`. Flags replace the environment list. Every listed
-harness is excluded even when named via `--agent`. Multiple harnesses can
-still use the same underlying model. The default type is `review`. The older
+harness is excluded even when named via `--agent` or `--resume`. Harness IDs
+default to executable filenames. Set `harness` on wrappers. Exclusions
+match both the declared ID and the executable names. A caller can be
+absent from the roster, so check spelling in the preview. Multiple harnesses
+can still use the same underlying model. The default type is `review`. The older
 `--role planner`, `--role reviewer` and `--role implementer` spellings also work.
 
 Use a single brief argument or pipe text with `-` or no argument. No diff or
@@ -180,10 +175,9 @@ temporary directory. If present, `review_command` is the complete invocation
 for that mode. Otherwise the same `command` runs. Critiques always start
 fresh. They reject writers and `--resume` and omit session IDs.
 
-The starter uses native plan modes and the [Codex read-only sandbox](https://developers.openai.com/codex/noninteractive/).
-Its critique commands disable Claude tools, apply [Antigravity deny rules](https://antigravity.google/docs/permissions/?tab=cli),
-and start a private OpenCode server. The YAML `review_files` field supplies a
-temporary
+The example configuration uses native plan modes and the [Codex read-only sandbox](https://developers.openai.com/codex/noninteractive/).
+The critique commands disable Claude tools, apply [Antigravity deny rules](https://antigravity.google/docs/permissions/?tab=cli),
+and start a private OpenCode server. The `review_files` field supplies a temporary
 [OpenCode tool policy](https://opencode.ai/docs/policies/) for plan critiques. Use a version with `--standalone` and policy support.
 Temporary directories protect against routine relative writes. They cannot
 confine arbitrary executables, plugins or absolute paths.
@@ -244,13 +238,16 @@ npm --prefix examples/inventory test
 cargo test --test live
 
 # Preview the exact participant list without starting providers.
-cargo run -- council --config tests/live.yaml --from inventory-test --type plan --dry-run
+cargo test --test live preview_panel -- --nocapture
 ```
 
 ### Live runs
 
 **These commands send example material to providers and can consume credits.**
-Review [tests/live.yaml](tests/live.yaml) first. Install and sign in to the
+Review [tests/live.lua](tests/live.lua) and the
+[harness recipes](skills/cenacle/references/harnesses.md) first. The test
+runner copies the three Lua modules from those Markdown examples beside
+the test config in a temporary directory. Install and sign in to the
 needed CLIs. The live suite uses just three model selections.
 
 | Harness | Selection |
@@ -321,5 +318,5 @@ The Unix [end-to-end tests](tests/council.rs) run the binary in a temporary
 home and project with local stand-ins for the harnesses. They cover exact
 arguments, custom types, config merging, exclusions, parallelism, plan
 isolation, Lua limits, session continuity, signal cleanup and partial failures.
-A fifth stand-in uses a protocol defined solely in YAML. Default tests need no
+A fifth stand-in uses a protocol defined solely in Lua. Default tests need no
 provider credentials, network access or paid model calls.
