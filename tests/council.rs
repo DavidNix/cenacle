@@ -1353,3 +1353,161 @@ fn explicit_config_bypasses_both_rosters_and_never_falls_back() {
     rejects(preview("../missing.lua"), "no configuration at");
     f.no_calls();
 }
+
+#[test]
+fn documented_project_override_reuses_home_modules_and_can_shadow_them_locally() {
+    let f = Fixture::new();
+    f.install_examples();
+    let guide = include_str!("../skills/cenacle/references/create-config.md");
+    f.configure(recipes::code_after(guide, "## Project overrides"));
+    let preview = |kind| {
+        report(
+            f.council(&["--from", "claude", "--type", kind, "--dry-run"], ""),
+            0,
+        )
+    };
+    let plan = preview("plan");
+    assert!(
+        plan["agents"]["codex"]["command"]
+            .as_str()
+            .unwrap()
+            .contains("--model gpt-6-luna --effort low")
+    );
+    assert!(
+        plan["agents"]["codex"]["resume"]
+            .as_str()
+            .unwrap()
+            .contains("--model gpt-6-luna --effort low")
+    );
+    assert!(preview("review")["agents"].get("agy").is_none());
+
+    let modules = f.project.join("harnesses");
+    fs::create_dir(&modules).unwrap();
+    fs::write(
+        modules.join("codex.lua"),
+        r#"
+        return function(opts)
+          return {command = string.format("codex project --model %s", opts.model)}
+        end
+    "#,
+    )
+    .unwrap();
+    assert_eq!(
+        preview("plan")["agents"]["codex"]["command"],
+        "codex project --model gpt-6-luna"
+    );
+    assert!(
+        preview("review")["agents"]["codex"]["command"]
+            .as_str()
+            .unwrap()
+            .starts_with("codex exec ")
+    );
+    f.no_calls();
+}
+
+#[test]
+fn module_loading_is_restricted_to_regular_lua_files_and_scoped_to_the_config() {
+    use std::os::unix::fs::symlink;
+    let f = Fixture::new();
+    f.install_examples();
+    f.configure(r#"return {review = {one = require("harnesses.codex"){} }}"#);
+    let preview = || {
+        f.council(
+            &["--from", "agy", "--dry-run", "--config", "../.cenacle.lua"],
+            "",
+        )
+    };
+    rejects(preview(), "unknown harness module");
+    let modules = f.project.join("harnesses");
+    symlink(f.home.path().join(".config/cenacle/harnesses"), &modules).unwrap();
+    rejects(preview(), "real directory");
+    fs::remove_file(&modules).unwrap();
+    fs::create_dir(&modules).unwrap();
+    let file = modules.join("codex.lua");
+    symlink(
+        f.home.path().join(".config/cenacle/harnesses/codex.lua"),
+        &file,
+    )
+    .unwrap();
+    rejects(preview(), "regular module");
+    fs::remove_file(&file).unwrap();
+    for (source, message) in [
+        ("return require('harnesses.codex')", "circular require"),
+        ("return require('../outside')", "unknown harness module"),
+        ("return require('os')", "unknown harness module"),
+        ("return os.execute('codex')", "nil value"),
+        ("return load('return 1')", "nil value"),
+        ("while true do end", "instruction limit"),
+        ("return function(", "harnesses.codex"),
+        ("\x1bLua", "binary chunk"),
+    ] {
+        fs::write(&file, source).unwrap();
+        rejects(preview(), message);
+    }
+    fs::write(&file, vec![b' '; 1024 * 1024]).unwrap();
+    rejects(preview(), "exceed 1 MiB");
+    f.no_calls();
+}
+
+#[test]
+fn input_and_output_share_closures_only_within_one_agent_turn() {
+    let f = Fixture::new();
+    let modules = f.project.join("harnesses");
+    fs::create_dir(&modules).unwrap();
+    fs::write(
+        modules.join("echo.lua"),
+        r#"
+        local count = 0
+        return {
+          input = function(prompt)
+            count = count + 1
+            return { text = prompt, count = count }
+          end,
+          output = function(event)
+            return { answer = table.concat({ event.text, count, event.count }, "-") }
+          end,
+        }
+    "#,
+    )
+    .unwrap();
+    f.configure(r#"
+        local helpers = require("harnesses.echo")
+        assert(helpers == require("harnesses.echo"))
+        local function echo(name)
+          return { name = name, command = "/bin/cat", input = helpers.input, output = helpers.output }
+        end
+        return { ["custom-type"] = {echo("first"), echo("second")} }
+    "#);
+    let report = report(
+        f.council(&["--from", "outside", "--type", "custom-type"], "hello"),
+        0,
+    );
+    for id in ["first", "second"] {
+        assert_eq!(report["agents"][id]["answer"], "hello-1-1");
+    }
+}
+
+#[test]
+fn legacy_configs_require_explicit_migration_before_dispatch() {
+    for ext in ["yaml", "yml", "jsonc"] {
+        let f = Fixture::new();
+        let dir = f.home.path().join(".config/cenacle");
+        fs::create_dir_all(&dir).unwrap();
+        let legacy = dir.join(format!("config.{ext}"));
+        fs::write(&legacy, "old roster").unwrap();
+        rejects(f.command().arg("init").output().unwrap(), "migrate");
+        assert_eq!(fs::read_to_string(&legacy).unwrap(), "old roster");
+        assert!(!dir.join("config.lua").exists());
+        rejects(f.council(&["--from", "outside", "review"], ""), "migrate");
+        fs::write(
+            dir.join("config.lua"),
+            r#"return { review = { one = { command = "codex" } } }"#,
+        )
+        .unwrap();
+        fs::write(f.project.join(format!(".cenacle.{ext}")), "old override").unwrap();
+        rejects(f.council(&["--from", "outside", "review"], ""), "migrate");
+        f.configure("return {}");
+        report(f.council(&["--from", "outside", "--dry-run"], ""), 0);
+        f.no_calls();
+    }
+}
