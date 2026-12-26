@@ -1,9 +1,49 @@
 //! One council, multiple tasks. Exercise the CLI through real processes.
-use super::{Fixture, assert_gone, rejects, report, wait_until};
+use super::{CONFIG_GUIDE, Fixture, assert_gone, recipes, rejects, report, wait_until};
 use serde_json::json;
 
 const BOTH: &[&str] = &["--from", "parent", "--type", "review", "--type", "security"];
 const BRIEFS: &str = r#"{"security":"Trace data flow.","review":"Check the logic."}"#;
+
+#[test]
+fn previews_scope_guidance_selection_and_overrides_to_each_type() {
+    let f = Fixture::new();
+    f.install_config(
+        &["codex", "agy"],
+        recipes::code_after(CONFIG_GUIDE, "## Concurrent tasks"),
+    );
+    let args = [
+        "--agent",
+        "review:neon",
+        "--type",
+        "review",
+        "--from",
+        "parent",
+        "--model",
+        "security:neon=provider/large:latest",
+        "--type",
+        "security",
+        "--model",
+        "review:neon=small",
+    ];
+    let compact = report(f.council(&[&args[..], &["--dry-run"]].concat(), ""), 0);
+    assert_eq!(
+        compact,
+        json!({"tasks": {
+            "review": {"skills":["code-review"], "agents":["neon"]},
+            "security": {"skills":["security-review"], "agents":["astra","neon"]}
+        }})
+    );
+    let debug = f.verbose_preview(&args);
+    assert_eq!(debug["from"], "parent");
+    assert_eq!(debug["excluded_agents"], json!(["parent"]));
+    for (task, model) in [("review", "small"), ("security", "provider/large:latest")] {
+        let details = &debug["tasks"][task];
+        assert_eq!(details["skills"], compact["tasks"][task]["skills"]);
+        assert_eq!(details["agents"]["neon"]["argv"][2], model);
+    }
+    f.no_calls();
+}
 
 #[test]
 fn same_name_runs_concurrently_with_separate_briefs_models_and_sessions() {

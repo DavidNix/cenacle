@@ -25,6 +25,10 @@ agent owns the conversation and synthesizes the results.
   all names in `--from` even on explicit selection or resume. Never infer
   agent identity from a program, module or model. Multiple agents may
   use the same CLI.
+- For concurrent task types, qualify `--agent`, `--model` and `--resume`
+  with `TYPE:NAME`. Keep `--from` global. Validate all selections and briefs
+  before dispatch. An exclusive agent must be the only call across the
+  entire invocation. Keep briefs and results separate by task.
 - Define launch, resume, input formatting and output parsing (including
   session ID extraction) in Lua. Adding a CLI must require only config
   changes. Run complete commands without injecting flags.

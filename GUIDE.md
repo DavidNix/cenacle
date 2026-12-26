@@ -8,7 +8,7 @@ $cenacle plan the database migration
 $cenacle ask the same planners to reconsider the rollback strategy
 ```
 
-Each call starts a process per selected agent. Each CLI stores its own
+Each selected task and agent pair runs in its own process. Each CLI stores its own
 conversation. The parent keeps the returned session IDs and can resume any
 subset in another call. Cenacle has no session database, graph or automatic
 routing. The project is inspired by [Jam Session](https://jamsession.jamon.dev/).
@@ -159,10 +159,11 @@ return {
 }
 ```
 
-After applying exclusions and selections, Cenacle rejects a group containing
-an exclusive agent and any other agent before launching either. Select one
-with `--agent scanner` or resume it separately. This applies within a single
-council. Separate CLI invocations have no shared lock. Permissions come
+After applying exclusions and selections, Cenacle checks concurrency across
+all requested types. If an exclusive agent would run alongside any other
+call, Cenacle rejects the entire request before launching any process. Select
+that agent alone with `--agent scanner` or resume it separately.
+Separate CLI invocations have no shared lock. Permissions come
 from the command itself. In existing configurations replace `writes = true`
 with `concurrency = "exclusive"` and remove `writes = false`.
 
@@ -300,9 +301,44 @@ exclude neither `deepseek` nor `local_model`. To exclude both, list both.
 The default type is `review`. The older `--role planner`, `--role reviewer`
 and `--role implementer` spellings also work.
 
-Use a single brief argument or pipe text with `-` or no argument. No diff or
+For one task, supply a brief argument or pipe text with `-` or no argument. No diff or
 transcript is attached automatically. The CLI sets `CENACLE_CHILD=1` to reject
 recursive councils that inherit the environment.
+
+### Run code and security reviews together
+
+With the [two-task example](skills/cenacle/references/config.md#concurrent-tasks),
+repeat `--type` to start both reviews in one council. The caller `astra`
+is excluded from both. Neon runs twice with separate briefs and sessions.
+
+```sh
+cenacle council --from astra --type review --type security --dry-run
+
+cenacle council --from astra --type review --type security - <<'JSON'
+{
+  "review": "Check for regressions. The cache key changed from (tenant, user) to user.",
+  "security": "Check for data leaks. The cache uses user ID alone and IDs repeat across tenants."
+}
+JSON
+```
+
+Use one nonempty string per type in the JSON object. Missing, extra or
+duplicate keys fail before launch. Previews skip the brief and return
+each task's participants and optional guidance under `tasks`.
+
+With several types, qualify targets as `TYPE:NAME`. For example,
+`--agent review:neon` narrows only the code review. An override such as
+`--model security:neon=MODEL` changes only the security call. Keep
+`--from` unqualified. Read results under `tasks.review.agents.neon` and
+`tasks.security.agents.neon`, then use the corresponding session IDs
+for follow-ups.
+
+```sh
+cenacle council --from astra --type review --type security \
+  --resume review:neon=review-123 --resume security:neon=security-456 --dry-run
+```
+
+One type keeps the original text input and top-level `agents` output.
 
 ### Switch models for one call
 
@@ -367,7 +403,7 @@ Killing Cenacle itself with SIGKILL prevents cleanup. Inspect the
 working tree before retrying an interrupted implementation. Cenacle caps each
 output stream at 8 MiB per agent and never automatically retries.
 
-After execution, stdout contains a JSON report with the selected `type`,
+For one task, stdout contains a JSON report with the selected `type`,
 caller, exclusions and results keyed by agent name. Here is a successful
 code review with `--from luna --agent helium`.
 

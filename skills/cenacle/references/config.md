@@ -12,6 +12,7 @@ in use. It starts no agents. If no config exists, start with
 | Change a project without affecting others | [Locations](#configuration-locations-and-precedence) and [project overrides](#project-overrides) |
 | Add a task or agent | [Task types](#task-types), [agent definitions](#defining-agents) and [exclusions](#agent-identity-and-exclusions) |
 | Use a skill or prompt for a task | [Parent guidance](#parent-guidance) |
+| Run several tasks together | [Concurrent tasks](#concurrent-tasks) |
 | Switch models for one request | [Model overrides](#model-overrides) |
 | Configure execution | [Concurrency](#concurrency), [commands](#commands-and-arguments) and [modules](#reusable-command-modules) |
 | Continue a conversation | [Sessions](#session-continuity) and [Lua hooks](#lua-input-and-output-hooks) |
@@ -155,12 +156,87 @@ repeat the flag. Explicit flags replace `CENACLE_FROM`. Cenacle matches exact
 agent names even with `--agent` or `--resume`. It never infers identity from
 a command, module or model. An external caller can use its own name.
 
+## Concurrent tasks
+
+Define each task as usual. This example uses the same two agents for code
+review and security review. Replace the example model IDs with available
+ones. The named skills are optional instructions on the parent's machine.
+
+```lua
+local codex = require("commands.codex")
+local agy = require("commands.agy")
+local astra = codex { name = "astra", model = "gpt-6.3-astra" }
+local neon = agy { name = "neon", model = "gemini-4-neon-xhigh" }
+
+return {
+  review = { skills = { "code-review" }, agents = { astra, neon } },
+  security = { skills = { "security-review" }, agents = { astra, neon } },
+}
+```
+
+Repeat `--type` once for each distinct task. Keep `--from` global. Both
+tasks below exclude Astra and call Neon independently.
+
+```sh
+cenacle council --from astra --type review --type security --dry-run
+```
+
+```json
+{
+  "tasks": {
+    "review": { "skills": ["code-review"], "agents": ["neon"] },
+    "security": { "skills": ["security-review"], "agents": ["neon"] }
+  }
+}
+```
+
+Read each task's guidance separately. Send a JSON object on stdin with
+exactly one nonempty string per requested type. Use a JSON encoder for
+multiline briefs. Include the relevant evidence in each brief.
+
+```sh
+cenacle council --from astra --type review --type security - <<'JSON'
+{
+  "review": "Review this change for regressions. The cache now keys entries by user ID alone.",
+  "security": "Check tenant isolation. The cache now keys entries by user ID alone, and IDs repeat across tenants."
+}
+JSON
+```
+
+When requesting multiple types, qualify every target, even unique names.
+The order of flags does not affect which task a target belongs to.
+
+| Flag | Effect |
+| --- | --- |
+| `--agent review:neon` | Select only Neon for review. Other types keep their own selections. |
+| `--model security:neon=MODEL` | Override only the selected security agent's model. |
+| `--resume review:neon=ID` | Resume only the named sessions within review. Other types start fresh unless resumed. |
+
+Use at most one `--agent` per type. Repeat `--model` and `--resume` for
+distinct targets. Within a type, `--resume` conflicts with `--agent` and
+plan critique. For a critique alongside other tasks, include `--type plan`
+and `--review-plan`. Only the plan task runs in critique mode.
+
+Read `tasks.<type>.agents.<name>` in the execution report, including on
+exit 1. Store each returned ID with its type and name in the conversation.
+Preview follow-ups with the original type and agent for each ID.
+
+```sh
+cenacle council --from astra --type review --type security \
+  --resume review:neon=review-123 --resume security:neon=security-456 --dry-run
+```
+
+With one task, shorthand names still work. Supply plain text and read the
+usual top-level `agents` field.
+
 ## Concurrency
 
 Agents default to `concurrency = "parallel"`. Set `concurrency = "exclusive"`
 for any agent that needs to run alone, including an editor or a read-only
-tool with a shared resource. If multiple agents remain after selection and
-any is exclusive, Cenacle rejects the request before starting any of them.
+tool with a shared resource. Each selected type and agent pair counts as one
+call, even if another type uses the same agent. If any selected agent is
+exclusive, it must be the only call in the entire invocation. Cenacle
+rejects conflicts before starting any process.
 
 In the example, `--from helium --type build` leaves both builders eligible.
 Add `--agent luna` to choose one. Using `--from deepseek --type build`
@@ -367,9 +443,10 @@ cenacle council --from helium --type review --dry-run
 cenacle council --from helium --type build --agent luna --dry-run
 ```
 
-The default JSON contains `type`, a list of selected names in `agents` and
-any [parent guidance](#parent-guidance). If selection fails, read stderr
-and fix the request before dispatching.
+For one type the default JSON contains `type`, a list of selected names in
+`agents` and any [parent guidance](#parent-guidance). With [concurrent
+tasks](#concurrent-tasks), check `agents` and guidance under each type in
+`tasks`. If selection fails, read stderr and fix the request before dispatching.
 
 For setup and debugging, add `--verbose` to the preview.
 
