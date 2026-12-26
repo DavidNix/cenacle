@@ -1668,6 +1668,26 @@ fn expanded_tasks_preserve_selection_overrides_and_lua_hooks() {
 }
 
 #[test]
+fn documented_skills_need_no_prompt_or_child_installation() {
+    let f = Fixture::new();
+    f.install_config(
+        &["codex", "agy"],
+        recipes::code_after(CONFIG_GUIDE, "## Parent guidance"),
+    );
+    let preview = report(f.council(&["--from", "helium", "--dry-run"], ""), 0);
+    assert_eq!(preview["skills"], json!(["code-review"]));
+    assert!(preview.get("prompt").is_none());
+    assert_eq!(preview["agents"].as_object().unwrap().len(), 1);
+    f.no_calls();
+
+    let brief = "Check correctness and completeness. Rank issues by severity.";
+    let result = report(f.council(&["--from", "helium", "-"], brief), 0);
+    assert_eq!(result["agents"]["luna"]["answer"], "codex reply");
+    assert_eq!(f.recorded("codex", "stdin"), brief);
+    assert!(result.get("skills").is_none());
+}
+
+#[test]
 fn documented_config_selects_one_of_two_builders_after_exclusions() {
     let f = Fixture::new();
     f.install_documented();

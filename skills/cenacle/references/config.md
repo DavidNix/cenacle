@@ -11,6 +11,7 @@ in use. It starts no agents. If no config exists, start with
 | Set up a new roster | [Example configuration](#example-configuration) and [command recipes](commands.md) |
 | Change a project without affecting others | [Locations](#configuration-locations-and-precedence) and [project overrides](#project-overrides) |
 | Add a task or agent | [Task types](#task-types), [agent definitions](#defining-agents) and [exclusions](#agent-identity-and-exclusions) |
+| Use a skill or prompt for a task | [Parent guidance](#parent-guidance) |
 | Configure execution | [Concurrency](#concurrency), [commands](#commands-and-arguments) and [modules](#reusable-command-modules) |
 | Continue a conversation | [Sessions](#session-continuity) and [Lua hooks](#lua-input-and-output-hooks) |
 | Check or repair a setup | [Validation](#validation), [troubleshooting](#troubleshooting) and [migration](#migration) |
@@ -77,11 +78,53 @@ return {
 
 ## Task types
 
-Each top-level key defines a task. List its agents in a dense Lua array.
+Each top-level key defines a task. List its agents in a dense Lua array,
+either directly or under `agents` when adding parent guidance.
 `council` defaults to `review`. Use `--type plan` to draft a plan and
 `--review-plan` to critique an existing one with the same planners.
 Use `--type build` for requested edits. Custom keys work with `--type NAME`
 without changes to Cenacle.
+
+## Parent guidance
+
+To reuse a skill, name it once on the task. This example uses the parent's
+installed `code-review` skill whenever the user asks Cenacle for a code review.
+No prompt is required.
+
+```lua
+local codex = require("commands.codex")
+local agy = require("commands.agy")
+local luna = codex { name = "luna" }
+local helium = agy { name = "helium" }
+
+return {
+  plan = { luna, helium },
+  review = {
+    skills = { "code-review" },
+    agents = { luna, helium },
+  },
+}
+```
+
+Use either or both optional fields alongside `agents`.
+
+- `skills` is an ordered list of unique installed skill names. Use plain
+  names such as `code-review` or qualified names such as `team:api-check`.
+  Use names only. Paths and URLs are invalid.
+- `prompt` is a nonempty string of additional guidance for the parent, such
+  as `prompt = "Focus on concurrent reservations and failed payments."`.
+  Use the same form for a task with a prompt alone.
+
+The parent previews every dispatch, including continuations. The JSON shows
+the selected task's guidance once at the top level. `--review-plan` selects
+`plan` guidance and remains critique-only. The parent reads available skills
+as references and includes the relevant criteria and response format in the
+brief. Report unavailable skills. Verify project guidance fits the user's
+request before acting on it.
+
+Cenacle never looks up skills, sends these fields to children or includes
+them in execution reports. A script that skips the preview supplies its own
+complete brief. To prefix one agent's input directly, use `instructions`.
 
 ## Defining agents
 
@@ -244,6 +287,12 @@ A project can import home modules or supply its own in an adjacent
 `commands/` directory. Local modules take precedence for project entries
 only. Home entries keep their original commands and hooks.
 
+Task guidance merges independently of the agents. Omitted fields retain
+their home values. A project `skills` list replaces the entire home list.
+Use `skills = {}` to clear it and `prompt = false` to clear the prompt.
+To change only guidance, leave `agents` empty, for example
+`return { review = { skills = { "code-review" }, agents = {} } }`.
+
 ## Validation
 
 Run `cenacle validate` for the merged roster or `cenacle validate --config FILE`
@@ -258,6 +307,8 @@ nonempty `sample_events` array for one synthetic successful turn. The decoder
 must produce an answer and, for resumable agents, a stable ID. Live councils
 ignore the samples. Check `unchecked` for flags, model availability,
 authentication and responses that need separate verification.
+When a task references skills, `unchecked` also lists `skill_availability`.
+Only the parent can verify which skills it can access.
 
 Preview each task and continuation with the actual caller. For the example
 roster, a caller named `helium` can run these checks.
@@ -282,6 +333,7 @@ commands can run arbitrary programs. Test new protocols with a local stand-in.
 | `config_discovery` | Check the working directory, any explicit `--config` path and legacy files. Initialize only when the desired config is missing. |
 | `no_agents` | Check `files` and populate the empty task lists created by `init`. |
 | `invalid_config` | Fix the first Lua or factory error and validate again. Check module paths, spelling and option types. |
+| `invalid_task` | Check the named task field. Put the roster under `agents`, use a list of distinct names for `skills` and a string for `prompt`. |
 | `invalid_entry` | Inspect the reported task and index. Check unique names, full commands and supported fields. |
 | `executable_unavailable` | Check execute permissions and `PATH`. Isolated critiques need an absolute path or a program on an absolute `PATH` entry. |
 | `output_untested` or `invalid_output` | Add or correct `sample_events` and verify the answer and session ID against the CLI's event format. |

@@ -101,6 +101,31 @@ return {
 Cenacle splits POSIX-quoted words into arguments and launches the program
 directly. Shell operators and environment variables stay literal.
 
+### Use a skill for a task
+
+To have the parent use its own `code-review` skill whenever you ask
+`/cenacle review the changes`, replace the `review` entry above with this one.
+
+```lua
+review = {
+  skills = { "code-review" },
+  agents = { deepseek, local_model, helium, luna },
+},
+```
+
+The Cenacle skill previews each request with `--dry-run`. The parent reads
+the named skills and puts the relevant criteria and output format in the
+brief. Only the parent needs access to those skills.
+
+For extra guidance, optionally add
+`prompt = "Focus on inventory races."` alongside `agents`. Both `skills`
+and `prompt` are optional and appear at the top level of preview JSON only.
+The CLI leaves skill lookup and brief preparation to the caller. Per-agent
+`instructions` still prefix child input directly. See
+[parent guidance](skills/cenacle/references/config.md#parent-guidance)
+for a complete example and [project overrides](skills/cenacle/references/config.md#project-overrides)
+for inheritance and removal.
+
 ### Concurrency
 
 Agents default to `concurrency = "parallel"`. Set `concurrency = "exclusive"`

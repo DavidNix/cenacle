@@ -9,10 +9,15 @@ agent owns the conversation and synthesizes the results.
   `references/commands.md`. Link to details where needed so users can
   install once and agents can load only what the task requires. Extend
   this skill without requiring users to install additional skills.
-- Use one task-first Lua configuration. Each task type lists agents in
-  an array. Give each agent an explicit, stable `name`. Reuse that name
-  across tasks even when the commands differ. Use `plan`, `review` and
-  `build` as the starter types and allow custom types.
+- Keep the skill workflow to Preview and Execute. Preview every dispatch,
+  including resumes. Only the parent resolves named skills and prepares
+  the brief. Keep task-level `skills` and `prompt` in the preview. Never
+  automatically inject them into child commands or input.
+- Use one task-first Lua configuration. Each task lists agents directly
+  or under `agents` alongside optional parent guidance. Give each agent
+  an explicit, stable `name`. Reuse that name across tasks even when the
+  commands differ. Use `plan`, `review` and `build` as the starter types and
+  allow custom types.
 - Use agent names for `--from`, `--agent`, `--resume` and results. Exclude
   all names in `--from` even on explicit selection or resume. Never infer
   agent identity from a program, module or model. Multiple agents may
