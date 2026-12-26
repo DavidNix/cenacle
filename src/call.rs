@@ -20,7 +20,6 @@ const CRITIQUE: &str = "You are an independent planner reviewing an existing pla
 // The same resolved call is used for dry runs and for execution.
 #[derive(Serialize)]
 pub struct Call {
-    pub harness: String,
     #[serde(flatten)]
     pub invocation: Invocation,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -53,7 +52,6 @@ impl Agent {
             self.command
         };
         Ok(Call {
-            harness: self.harness,
             invocation,
             instructions: if review_plan {
                 Some(CRITIQUE.to_owned())

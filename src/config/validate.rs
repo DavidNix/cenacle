@@ -1,4 +1,4 @@
-//! Offline validation of the merged roster. No harness process is started.
+//! Offline validation of the merged roster. No agent process is started.
 use std::collections::BTreeMap;
 use std::env;
 use std::path::Path;
@@ -192,7 +192,7 @@ pub fn validate(explicit: Option<&Path>) -> Result<ExitCode> {
         types,
         diagnostics,
         unchecked: &[
-            "harness_flags",
+            "command_flags",
             "model_availability",
             "authentication",
             "live_responses",

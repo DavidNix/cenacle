@@ -29,7 +29,6 @@ pub enum Concurrency {
 #[serde(deny_unknown_fields)]
 struct Entry {
     name: Option<String>,
-    harness: Option<String>,
     command: String,
     review_command: Option<String>,
     resume: Option<String>,
@@ -56,17 +55,11 @@ impl Invocation {
         ensure!(!command.contains('\0'), "command contains a NUL byte");
         let argv = shlex::split(&command).context("invalid quoting in command")?;
         ensure!(
-            argv.first().is_some_and(|s| !s.trim().is_empty()),
+            argv.first()
+                .is_some_and(|s| !s.trim().is_empty() && Path::new(s).file_name().is_some()),
             "missing executable in command"
         );
         Ok(Self { command, argv })
-    }
-
-    fn executable(&self) -> Result<&str> {
-        Path::new(&self.argv[0])
-            .file_name()
-            .and_then(|name| name.to_str())
-            .context("command must start with an executable")
     }
 }
 
@@ -115,8 +108,6 @@ impl Resume {
 pub struct Agent {
     file: String,
     sample_events: Option<Vec<Value>>,
-    pub harness: String,
-    executables: BTreeSet<String>,
     pub command: Invocation,
     pub review_command: Option<Invocation>,
     pub resume: Option<Resume>,
@@ -148,10 +139,13 @@ impl Entry {
         key: Value,
         program: &Rc<Program>,
     ) -> Result<(String, Agent)> {
-        ensure!(
-            !key.is_string() || self.name.is_none(),
-            "use name only for list entries"
-        );
+        let name = match (key.as_str(), self.name) {
+            (None, Some(name)) => name,
+            (Some(name), None) => name.to_owned(),
+            (None, None) => bail!("array entries require an explicit agent name"),
+            (Some(_), Some(_)) => bail!("use either a keyed entry or a named array entry"),
+        };
+        check_name(&name)?;
         let command = Invocation::parse(self.command)?;
         let review_command = self.review_command.map(Invocation::parse).transpose()?;
         for filename in self.review_files.keys() {
@@ -173,36 +167,14 @@ impl Entry {
             );
         }
         let resume = self.resume.map(Resume::parse).transpose()?;
-        let executable = command.executable()?;
-        let inferred = self.harness.is_none();
-        let harness = self.harness.unwrap_or_else(|| executable.to_owned());
-        check_name(&harness)?;
-        let mut executables = BTreeSet::new();
-        for invocation in std::iter::once(&command)
-            .chain(&review_command)
-            .chain(resume.as_ref().map(|r| &r.template))
-        {
-            let exe = invocation.executable()?;
-            executables.insert(exe.to_owned());
-            ensure!(
-                !inferred || exe == executable,
-                "set harness explicitly when using different wrapper programs"
-            );
-        }
-        let name = key
-            .as_str()
-            .map(str::to_owned)
-            .or(self.name)
-            .unwrap_or_else(|| harness.clone());
+        // Keep the original Lua array index or map key for closures. Selection
+        // and merging always use the explicit name, even after reordering.
         let hooks = (self.input || self.output).then(|| program.hooks(kind, key));
-        check_name(&name)?;
         Ok((
             name,
             Agent {
                 file: file.to_owned(),
                 sample_events: self.sample_events,
-                harness,
-                executables,
                 command,
                 review_command,
                 resume,
@@ -404,7 +376,7 @@ impl Config {
         name: Option<&str>,
         resumes: &BTreeMap<String, String>,
     ) -> Result<Group> {
-        // The parent may run a harness absent from every task type.
+        // The caller can be external to the configured roster.
         for id in excluded {
             check_name(id).with_context(|| format!("invalid value for --from: {id:?}"))?;
         }
@@ -417,21 +389,15 @@ impl Config {
                 .join(", ");
             format!("unknown type {kind:?}. Configured types: {names}")
         })?;
-        agents.retain(|key, agent| {
-            !excluded.contains(&agent.harness)
-                && !excluded.iter().any(|id| agent.executables.contains(id))
+        agents.retain(|key, _| {
+            !excluded.contains(key)
                 && name.is_none_or(|wanted| key == wanted)
                 && (resumes.is_empty() || resumes.contains_key(key))
         });
-        let mut sessions = BTreeSet::new();
-        for (key, id) in resumes {
-            let agent = agents
-                .get(key)
-                .with_context(|| format!("no eligible agent {key:?} to resume for {kind:?}"))?;
+        for key in resumes.keys() {
             ensure!(
-                sessions.insert((&agent.harness, id)),
-                "duplicate session for {}",
-                agent.harness
+                agents.contains_key(key),
+                "no eligible agent {key:?} to resume for {kind:?}"
             );
         }
         ensure!(

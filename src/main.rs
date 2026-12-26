@@ -1,5 +1,5 @@
+mod call;
 mod config;
-mod harness;
 mod lua;
 mod process;
 mod session;
@@ -15,8 +15,8 @@ use clap::{Args, Parser, Subcommand};
 use serde::Serialize;
 use tokio::task::JoinSet;
 
+use call::Call;
 use config::Config;
-use harness::Call;
 
 #[derive(Parser)]
 #[command(version, about)]
@@ -29,19 +29,19 @@ struct Cli {
 enum Command {
     /// Create ~/.config/cenacle/config.lua and an empty commands/ directory
     Init,
-    /// Validate all configured agents and print JSON diagnostics without launching harnesses
+    /// Validate all configured agents and print JSON diagnostics without launching agents
     Validate {
         /// Read only this file, bypassing both home and project configuration
         #[arg(long, value_name = "FILE")]
         config: Option<PathBuf>,
     },
-    /// Ask matching agents in other harnesses and return their answers as JSON
+    /// Ask eligible agents and return their answers as JSON
     Council(Request),
 }
 
 #[derive(Args)]
 struct Request {
-    /// Caller first, then other harnesses to exclude. Repeat --from or use commas
+    /// Caller name first, then other agent names to exclude. Repeat --from or use commas
     #[arg(long, env = "CENACLE_FROM", required = true, value_delimiter = ',')]
     from: Vec<String>,
     /// Read only this file, bypassing both home and project configuration
@@ -77,12 +77,10 @@ enum Outcome {
         call: Call,
     },
     Ok {
-        harness: String,
         #[serde(flatten)]
         reply: session::Reply,
     },
     Failed {
-        harness: String,
         error: String,
     },
 }
@@ -90,7 +88,7 @@ enum Outcome {
 #[derive(Serialize)]
 struct Report<'a> {
     from: &'a str,
-    excluded_harnesses: Vec<String>,
+    excluded_agents: Vec<String>,
     #[serde(rename = "type")]
     kind: &'a str,
     role: &'a str,
@@ -143,10 +141,10 @@ async fn council(mut request: Request) -> Result<ExitCode> {
     );
     let brief = request.brief.take();
     let kind = request.kind()?;
-    let mut excluded_harnesses = Vec::new();
-    for harness in &request.from {
-        if !excluded_harnesses.contains(harness) {
-            excluded_harnesses.push(harness.clone());
+    let mut excluded_agents = Vec::new();
+    for name in &request.from {
+        if !excluded_agents.contains(name) {
+            excluded_agents.push(name.clone());
         }
     }
     let mut resumes = BTreeMap::new();
@@ -160,12 +158,7 @@ async fn council(mut request: Request) -> Result<ExitCode> {
     }
     // Validate every selected entry before starting any of them.
     let calls = Config::load(request.config.as_deref())?
-        .select(
-            kind,
-            &excluded_harnesses,
-            request.agent.as_deref(),
-            &resumes,
-        )?
+        .select(kind, &excluded_agents, request.agent.as_deref(), &resumes)?
         .into_iter()
         .map(|(name, agent)| {
             let call = agent
@@ -184,7 +177,7 @@ async fn council(mut request: Request) -> Result<ExitCode> {
     };
     let mut report = Report {
         from: &request.from[0],
-        excluded_harnesses,
+        excluded_agents,
         kind,
         role,
         task,
@@ -201,12 +194,8 @@ async fn council(mut request: Request) -> Result<ExitCode> {
             let cancelled = cancel.subscribe();
             tasks.spawn_local(async move {
                 let outcome = match call.ask(&brief, cancelled).await {
-                    Ok(reply) => Outcome::Ok {
-                        harness: call.harness,
-                        reply,
-                    },
+                    Ok(reply) => Outcome::Ok { reply },
                     Err(e) => Outcome::Failed {
-                        harness: call.harness,
                         error: format!("{e:#}"),
                     },
                 };

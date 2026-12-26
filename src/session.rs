@@ -1,5 +1,5 @@
 //! Interpret configured hooks and normalize a single response. Native session
-//! storage and the decision to resume belong to the harness and the caller.
+//! storage and the decision to resume belong to the CLI and the caller.
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -79,7 +79,7 @@ pub fn decode(
                 .context("expected an output table or nil")
                 .with_context(context)?;
             if let Some(error) = update.error {
-                bail!("harness error: {error}");
+                bail!("agent error: {error}");
             }
             if let Some(id) = update.session_id
                 && !isolated
@@ -87,7 +87,7 @@ pub fn decode(
                 check_id(&id)?;
                 ensure!(
                     expected.is_none_or(|wanted| wanted == id),
-                    "harness returned a different session ID"
+                    "agent returned a different session ID"
                 );
                 ensure!(
                     reply.session_id.as_ref().is_none_or(|seen| seen == &id),

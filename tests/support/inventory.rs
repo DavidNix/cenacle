@@ -265,7 +265,7 @@ impl Inventory {
             expected.iter().copied().collect()
         );
         for name in expected {
-            assert_eq!(agents[*name]["harness"], *name);
+            assert!(agents[*name].get("harness").is_none());
         }
         report["agents"].take()
     }

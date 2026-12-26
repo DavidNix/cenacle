@@ -58,7 +58,7 @@ async fn capture(pipe: impl AsyncRead + Unpin) -> Result<Vec<u8>> {
     const LIMIT: u64 = 8 * 1024 * 1024;
     let mut bytes = Vec::new();
     pipe.take(LIMIT + 1).read_to_end(&mut bytes).await?;
-    ensure!(bytes.len() as u64 <= LIMIT, "harness output exceeded 8 MiB");
+    ensure!(bytes.len() as u64 <= LIMIT, "agent output exceeded 8 MiB");
     Ok(bytes)
 }
 
@@ -105,7 +105,7 @@ pub async fn run(
     #[cfg(unix)]
     let mut group = Some(group);
     let wait = async {
-        let status = child.wait().await.context("waiting for harness")?;
+        let status = child.wait().await.context("waiting for agent")?;
         #[cfg(unix)]
         drop(group.take());
         Ok::<_, anyhow::Error>(status)
@@ -142,5 +142,5 @@ pub async fn run(
         anyhow::bail!("{status} {}", last.chars().take(512).collect::<String>());
     }
     sent.context("sending brief")?;
-    String::from_utf8(stdout).context("harness returned invalid UTF-8")
+    String::from_utf8(stdout).context("agent returned invalid UTF-8")
 }
