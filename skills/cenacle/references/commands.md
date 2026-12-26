@@ -73,6 +73,51 @@ sandbox for planning. Keep the sandbox option before the resume subcommand.
 Save as `commands/agy.lua`.
 
 ```lua
+local function output(event)
+  if type(event) ~= "table" then return { error = "Malformed Antigravity event" } end
+  if event.event == "init" and event.conversation_id and event.conversation_id ~= "" then
+    return { session_id = event.conversation_id }
+  end
+  if event.event ~= "result" then return end
+  local r = event.result
+  if type(r) ~= "table" then return { error = "Antigravity sent a malformed result" } end
+
+  -- Headless approval requests can fail even on SUCCESS with exit code 0.
+  local status = r.status or "unknown status"
+  local reason = r.error
+  if type(reason) == "table" then reason = reason.message end
+  if type(reason) ~= "string" or reason == "" then reason = nil end
+  local denied = {}
+  for _, item in ipairs(r.denied_actions or {}) do
+    if #denied == 4 then
+      table.insert(denied, "and " .. (#r.denied_actions - 4) .. " more")
+      break
+    end
+    local action = item.action or "tool"
+    if item.display_name then action = action .. " (" .. item.display_name .. ")" end
+    table.insert(denied, action)
+  end
+  if #denied > 0 then
+    local message = "Antigravity denied " .. table.concat(denied, ", ")
+    if status ~= "SUCCESS" then message = message .. " (" .. status .. ")" end
+    return { error = message .. (reason and ": " .. reason or "") }
+  end
+  if status ~= "SUCCESS" then
+    if status == "WAITING" then reason = reason or "headless runs cannot answer approval prompts" end
+    if status == "TIMEOUT" or status == "TIMED_OUT" then
+      reason = reason or "check the CLI's --print-timeout and retry the turn"
+    end
+    return { error = "Antigravity " .. status .. (reason and ": " .. reason or "") }
+  end
+  if not r.response or r.response == "" then
+    return { error = "Antigravity returned an empty response (SUCCESS). "
+      .. (reason or "Check stderr and headless tool permissions.") }
+  end
+  local id = r.conversation_id
+  if id == "" then id = nil end
+  return { session_id = id, answer = r.response, usage = r.usage }
+end
+
 return function(opts)
   check_options(opts, { name = "string", model = "string", instructions = "string", concurrency = "string" })
   local base = "agy" .. (opts.model and " --model {model}" or "")
@@ -93,17 +138,7 @@ return function(opts)
       { event = "init", conversation_id = "test-1" },
       { event = "result", result = { status = "SUCCESS", response = "ok" } },
     },
-    output = function(event)
-      if event.event == "init" then
-        return { session_id = event.conversation_id }
-      elseif event.event == "result" then
-        local result = event.result
-        if result.status ~= "SUCCESS" then
-          return { error = result.error or "Antigravity failed" }
-        end
-        return { session_id = result.conversation_id, answer = result.response, usage = result.usage }
-      end
-    end,
+    output = output,
   }
 end
 ```

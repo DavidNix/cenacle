@@ -19,6 +19,46 @@ case "$*" in
         wait ;;
     *"--model "offline*) echo 'model unavailable' >&2; exit 17 ;;
     *"--model "empty*) exit 0 ;;
+    *"--model "denied*)
+        echo "warning: headless command requires approval" >&2
+        echo "Antigravity denied Bash" >&2
+        echo '{"event":"init","conversation_id":"agy-111"}'
+        echo '{"event":"result","result":{"status":"SUCCESS","response":"","denied_actions":[{"action":"command","display_name":"Bash"}]}}'
+        exit 0 ;;
+    *"--model "partial*)
+        echo '{"event":"result","result":{"status":"SUCCESS","response":"Looks good","denied_actions":[{"action":"read_file"},{"action":"command","display_name":"Bash"}]}}'
+        exit 0 ;;
+    *"--model "blank*)
+        echo '{"event":"init","conversation_id":"agy-111"}'
+        echo '{"event":"result","result":{"status":"SUCCESS","response":""}}'
+        exit 0 ;;
+    *"--model "no-result*)
+        echo '{"event":"init","conversation_id":"agy-111"}'
+        exit 0 ;;
+    *"--model "timeout*)
+        echo '{"event":"result","result":{"status":"TIMED_OUT","response":""}}'
+        echo 'request deadline exceeded' >&2
+        echo 'closing session' >&2
+        exit 124 ;;
+    *"--model "deadline*)
+        echo '{"event":"init","conversation_id":""}'
+        echo '{"event":"result","result":{"status":"ERROR","error":{"message":"print timeout exceeded"}}}'
+        exit 1 ;;
+    *"--model "waiting*)
+        echo '{"event":"result","result":{"status":"WAITING","response":""}}'
+        exit 0 ;;
+    *"--model "badexit*)
+        echo '{"event":"init","conversation_id":"agy-111"}'
+        echo '{"event":"result","result":{"status":"SUCCESS","response":"private partial output"}}'
+        echo 'upstream error' >&2
+        exit 17 ;;
+    *"--model "noisy*)
+        printf '%05000d\n' 0 >&2
+        /bin/cat "$HOME/$id.stdin" >&2
+        echo 'Authorization: Bearer do-not-print-this' >&2
+        echo 'Retry after signing in' >&2
+        printf '%s\n' '{"event":"result","result":{"status":"ERROR","error":"authentication expired\nAuthorization: Bearer do-not-print-this","response":"private partial output"}}'
+        exit 1 ;;
     *"--model "corrupt*) echo 'bad data'; exit 0 ;;
     *"--model "busy*) /bin/cat "$HOME/$id.stdin" >&2 ;;
     *"--model "barrier*)

@@ -253,6 +253,92 @@ fn verbose_requires_a_dry_run() {
 }
 
 #[test]
+fn antigravity_reports_headless_permission_denials() {
+    let f = Fixture::new();
+    f.install_config(
+        &["agy"],
+        r#"local agy = require("commands.agy")
+        local neon = agy { name = "neon", model = "denied" }
+        return { plan = { neon }, review = { neon }, inspect = { neon } }"#,
+    );
+    for (flag, target) in [("--agent", "neon"), ("--resume", "neon=agy-111")] {
+        let [plan, review, inspect] = ["plan", "review", "inspect"].map(|kind| {
+            let args = ["--type", kind, flag, target, "-"];
+            let result = report(f.council(&args, "Inspect the diff"), 1);
+            assert_eq!(result["type"], kind);
+            let neon = &result["agents"]["neon"];
+            assert_eq!(neon["status"], "failed");
+            assert_eq!(
+                neon["error"],
+                "agent error: Antigravity denied command (Bash)"
+            );
+            let details = &neon["diagnostics"];
+            assert_eq!(details["program"], "agy");
+            assert_eq!(details["stage"], "output");
+            assert_eq!(details["exit_code"], 0);
+            assert_eq!(details["resumed"], flag == "--resume");
+            assert!(details["elapsed_ms"].is_number());
+            assert!(details["stdout_bytes"].as_u64().unwrap() > 0);
+            assert!(
+                details["stderr_tail"]
+                    .as_str()
+                    .unwrap()
+                    .contains("requires approval")
+            );
+            (f.recorded("agy", "args"), f.recorded("agy", "stdin"))
+        });
+        // Changing just the task name must not change the child invocation.
+        assert_eq!(plan, review);
+        assert_eq!(plan, inspect);
+    }
+}
+
+#[test]
+fn antigravity_reports_partial_denials_empty_turns_and_timeouts() {
+    let f = Fixture::new();
+    f.install_documented();
+    for (model, reason, exit) in [
+        ("partial", "denied read_file, command (Bash)", 0),
+        ("blank", "empty response (SUCCESS)", 0),
+        ("no-result", "no answer", 0),
+        ("timeout", "--print-timeout", 124),
+        ("deadline", "print timeout exceeded", 1),
+        ("waiting", "headless runs cannot answer", 0),
+        ("badexit", "upstream error", 17),
+        ("noisy", "authentication expired", 1),
+    ] {
+        let result = report(
+            f.council(
+                &["--agent", "helium", "--model", &format!("helium={model}")],
+                "sensitive-brief\nprivate second line",
+            ),
+            1,
+        );
+        let reply = &result["agents"]["helium"];
+        let details = &reply["diagnostics"];
+        assert_eq!(reply["status"], "failed");
+        assert!(reply["error"].as_str().unwrap().contains(reason), "{reply}");
+        assert_eq!(details["exit_code"], exit);
+        assert_eq!(details["model"], model);
+        let text = result.to_string();
+        assert!(!text.contains("private partial output"));
+        assert!(!text.contains("sensitive-brief"));
+        assert!(!text.contains("private second line"));
+        assert!(!text.contains("do-not-print-this"));
+        if model == "timeout" {
+            assert_eq!(details["stage"], "exit");
+            assert!(text.contains("deadline exceeded"));
+            assert!(text.contains("closing session"));
+        }
+        if model == "noisy" {
+            assert!(text.len() < 5000);
+            assert_eq!(details["stderr_truncated"], true);
+            assert!(text.contains("Retry after signing in"));
+        }
+    }
+}
+
+#[test]
 fn default_review_starts_a_fresh_session_for_every_reviewer_with_the_same_diff() {
     let f = Fixture::new();
     f.install_panel();
