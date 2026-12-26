@@ -2,6 +2,7 @@
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::Write;
+use std::time::Instant;
 
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
@@ -9,6 +10,10 @@ use tokio::process::Command;
 
 use crate::config::{Agent, Concurrency, Invocation};
 use crate::{lua::Vm, process, session};
+
+mod diagnostics;
+use diagnostics::Diagnostics;
+pub use diagnostics::Failure;
 
 const CRITIQUE: &str = "You are an independent planner reviewing an existing plan. Critique only. \
     Do not rewrite the plan, implement steps, use tools, or change any files. \
@@ -36,6 +41,8 @@ pub struct Call {
     resume: Option<String>,
     #[serde(skip)]
     resume_id: Option<String>,
+    #[serde(skip)]
+    model: Option<String>,
 }
 
 impl Agent {
@@ -60,7 +67,8 @@ impl Agent {
             model_override.is_none() || invocation.has_model(),
             "--model requires a standalone {{model}} argument in the selected command"
         );
-        if let Some(model) = model_override.or(self.model.as_deref()) {
+        let model = model_override.map(str::to_owned).or(self.model);
+        if let Some(model) = model.as_deref() {
             invocation.bind_model(model)?;
             if let Some(resume) = &mut resume {
                 resume.template.bind_model(model)?;
@@ -85,6 +93,7 @@ impl Agent {
             output: self.output,
             resume: resume.map(|r| r.template.command),
             resume_id,
+            model,
         })
     }
 }
@@ -94,6 +103,24 @@ impl Call {
         &mut self,
         brief: &str,
         cancelled: tokio::sync::watch::Receiver<bool>,
+    ) -> Result<session::Reply, Failure> {
+        let start = Instant::now();
+        let mut details = Diagnostics::new(
+            &self.invocation.argv[0],
+            self.model.as_deref(),
+            self.isolated,
+            self.resume_id.is_some(),
+        );
+        self.execute(brief, cancelled, &mut details)
+            .await
+            .map_err(|error| details.failure(error, start.elapsed(), brief))
+    }
+
+    async fn execute(
+        &mut self,
+        brief: &str,
+        cancelled: tokio::sync::watch::Receiver<bool>,
+        details: &mut Diagnostics,
     ) -> Result<session::Reply> {
         let argv = &self.invocation.argv;
         let mut cmd = Command::new(&argv[0]);
@@ -122,14 +149,34 @@ impl Call {
             ),
             None => brief.to_owned(),
         };
+        details.stage = "input";
         let input = session::encode(self.hooks.as_mut().filter(|_| self.input), prompt)?;
-        let output = process::run(cmd, input, cancelled).await?;
-        session::decode(
-            self.hooks.as_mut().filter(|_| self.output),
-            output,
-            self.resume_id.as_deref(),
-            self.resume.is_some(),
-            self.isolated,
-        )
+        details.stage = "process";
+        let (output, sent) = process::run(cmd, input, cancelled).await?;
+        let status = output.status;
+        let bytes = output.stdout.len();
+        let reply = String::from_utf8(output.stdout)
+            .context("agent returned invalid UTF-8")
+            .and_then(|text| {
+                session::decode(
+                    self.hooks.as_mut().filter(|_| self.output),
+                    text,
+                    self.resume_id.as_deref(),
+                    self.resume.is_some(),
+                    self.isolated,
+                )
+            });
+        if !status.success() || sent.is_err() || reply.is_err() {
+            details.capture(status, bytes, &output.stderr, brief);
+        }
+        if !status.success() {
+            details.stage = "exit";
+            let reason = reply.err().filter(|_| self.output && bytes > 0);
+            return Err(details.exit_error(status, reason));
+        }
+        details.stage = "input";
+        sent.context("sending brief")?;
+        details.stage = "output";
+        reply
     }
 }

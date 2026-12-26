@@ -488,6 +488,28 @@ programs. Test new protocols with a local stand-in.
 | No eligible agents | Check `types` in `cenacle validate` for the exact task and agent names. Confirm the roster has entries. |
 | Several agents selected with an exclusive agent | Choose one with `--agent NAME` or resume it separately. |
 
+### Failed calls
+
+On exit 1, read each failed agent's `error` and `diagnostics`. Keep successful
+siblings. If there is no report, check Cenacle's own stderr.
+
+- `stage` identifies setup, input, process launch or supervision, exit, or
+  output decoding. Check `program`, optional `model`, `elapsed_ms`, `isolated`
+  and `resumed` against the intended call. Preview the same selection with
+  `--dry-run --verbose` to inspect arguments.
+- After a completed process, compare `exit_code` (null for a signal),
+  `stdout_bytes` and `stderr_bytes`. An exit code of zero can still mean a
+  failed turn. `stderr_tail` keeps up to 12 nonempty lines from the last
+  4 KiB. Check `stderr_truncated` before assuming those lines tell the whole
+  story. Redaction is best effort. Keep secrets and private logs out of reports.
+
+| Symptom | Next check |
+| --- | --- |
+| `Antigravity denied command (Bash)` | Headless calls cannot approve prompts. Check the [recipe](commands.md#antigravity), sandbox availability and shared Git path. Keep plan critiques tool-free. |
+| Timeout or exit 124 | Check the agent's deadline (such as `agy --print-timeout`) and any outer wrapper. Cenacle waits indefinitely. Confirm whether the previous turn finished before retrying. |
+| Empty response or no answer from the output hook | Check stderr, denied tools, the final event and the recipe's output format. An incomplete review cannot establish that there are no findings. |
+| `listen tcp ... bind: operation not permitted` | The CLI could not start its local listener. Check the host's loopback permissions before investigating authentication or model access. |
+
 ## Migration
 
 Remove `--from` and `CENACLE_FROM` from scripts. Preview the full roster

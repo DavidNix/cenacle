@@ -1,5 +1,5 @@
 //! Run one child, draining both output streams while sending the brief.
-use std::process::Stdio;
+use std::process::{Output, Stdio};
 
 use anyhow::{Context, Result, ensure};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
@@ -66,7 +66,7 @@ pub async fn run(
     mut command: Command,
     input: String,
     mut cancelled: tokio::sync::watch::Receiver<bool>,
-) -> Result<String> {
+) -> Result<(Output, std::io::Result<()>)> {
     ensure!(!*cancelled.borrow(), "cancelled");
     #[cfg(unix)]
     command.process_group(0);
@@ -110,7 +110,14 @@ pub async fn run(
         drop(group.take());
         Ok::<_, anyhow::Error>(status)
     };
-    let io = async { tokio::try_join!(write, capture(stdout), capture(stderr), wait) };
+    let io = async {
+        tokio::try_join!(
+            write,
+            async { capture(stdout).await.context("reading agent stdout") },
+            async { capture(stderr).await.context("reading agent stderr") },
+            wait
+        )
+    };
     let result = tokio::select! {
         output = io => output,
         _ = cancelled.changed() => {
@@ -132,15 +139,14 @@ pub async fn run(
         }
     }
     let (sent, stdout, stderr, status) = result?;
-    if !status.success() {
-        let log = String::from_utf8_lossy(&stderr);
-        let last = log
-            .lines()
-            .rev()
-            .find(|s| !s.trim().is_empty())
-            .unwrap_or_default();
-        anyhow::bail!("{status} {}", last.chars().take(512).collect::<String>());
-    }
-    sent.context("sending brief")?;
-    String::from_utf8(stdout).context("agent returned invalid UTF-8")
+    // A nonzero exit may carry a useful structured error, and a successful
+    // exit may still carry a failed turn. Let the caller evaluate both.
+    Ok((
+        Output {
+            status,
+            stdout,
+            stderr,
+        },
+        sent,
+    ))
 }

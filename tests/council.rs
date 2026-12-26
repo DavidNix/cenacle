@@ -635,6 +635,11 @@ fn missing_command_nonzero_and_malformed_output_preserve_successful_sibling() {
             "{agents}"
         );
     }
+    assert_eq!(agents["broken"]["diagnostics"]["stage"], "output");
+    assert_eq!(agents["missing"]["diagnostics"]["stage"], "process");
+    assert!(agents["missing"]["diagnostics"].get("exit_code").is_none());
+    assert_eq!(agents["offline"]["diagnostics"]["exit_code"], 17);
+    assert!(agents["good"].get("diagnostics").is_none());
 }
 
 #[test]

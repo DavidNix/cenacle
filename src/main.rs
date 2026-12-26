@@ -85,7 +85,8 @@ enum Outcome {
         reply: session::Reply,
     },
     Failed {
-        error: String,
+        #[serde(flatten)]
+        failure: call::Failure,
     },
 }
 
@@ -155,9 +156,7 @@ async fn council(mut request: Request) -> Result<ExitCode> {
                 tasks.spawn_local(async move {
                     let outcome = match call.ask(&brief, cancelled).await {
                         Ok(reply) => Outcome::Ok { reply },
-                        Err(e) => Outcome::Failed {
-                            error: format!("{e:#}"),
-                        },
+                        Err(failure) => Outcome::Failed { failure },
                     };
                     (kind, name, outcome)
                 });

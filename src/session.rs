@@ -64,8 +64,10 @@ pub fn decode(
         usage: None,
     };
     if let Some(vm) = hook {
+        let mut count = 0;
         let events = serde_json::Deserializer::from_str(&output).into_iter::<Value>();
         for (i, event) in events.enumerate() {
+            count = i + 1;
             let context = || format!("output event {}", i + 1);
             let event = event.context("invalid JSON").with_context(context)?;
             let value = vm
@@ -102,10 +104,14 @@ pub fn decode(
                 reply.usage = Some(usage);
             }
         }
+        ensure!(
+            !reply.answer.trim().is_empty(),
+            "empty answer: no answer from the Lua output hook after {count} events. Check stderr and the CLI's final result event"
+        );
     } else {
+        ensure!(!output.trim().is_empty(), "empty answer");
         reply.answer = output;
     }
-    ensure!(!reply.answer.trim().is_empty(), "empty answer");
     ensure!(
         !resumable || reply.session_id.is_some(),
         "missing session ID"

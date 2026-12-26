@@ -429,8 +429,13 @@ code review with `--agent helium`.
 }
 ```
 
-Verbose preview entries use `selected`. Failed agents have `status: "failed"` and an
-`error` field. Exit 0 means all selected calls succeeded or a preview succeeded.
+Verbose preview entries use `selected`. Failed agents have `status: "failed"`,
+an `error` and [diagnostics](skills/cenacle/references/config.md#failed-calls).
+These identify the program, optional model, failure stage, elapsed time and
+session context. Completed processes also report exit code, stream sizes
+and a bounded stderr excerpt when available. Treat logs as sensitive.
+
+Exit 0 means all selected calls succeeded or a preview succeeded.
 Exit 1 can include partial results, so read stdout even on failure. Setup errors
 go to stderr without a report. Invalid CLI syntax exits 2.
 
