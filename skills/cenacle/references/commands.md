@@ -2,9 +2,9 @@
 
 Copy only the modules you need into `commands/` beside the
 [configuration](config.md#reusable-command-modules). Check the installed
-CLI's help and model list, then [validate and preview](config.md#validation)
-both the launch and resume commands. Each module returns a function that
-takes options and produces a complete agent entry. Pass a stable `name`
+CLI's help and model list. Run `cenacle validate`, then [preview](config.md#request-validation)
+both launch and resume commands with `--dry-run --verbose`. Each module
+returns a function that produces a complete agent entry. Pass a stable `name`
 for each array entry. Use trusted model IDs and keep credentials out of
 commands and sample events.
 

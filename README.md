@@ -203,19 +203,52 @@ array index and field when available. Exit 0 permits warnings, including an empt
 starter roster. Exit 1 indicates errors. A Lua evaluation error can prevent
 a file from returning its entries. Fix that error and validate again.
 
-Validation cannot establish live model availability, authentication,
-CLI flag support or actual response formats. Check installed CLI help
-and model listings separately. Use `council --dry-run` to verify a particular
-selection, including exclusions and exclusive agents.
+Use `cenacle validate` during setup and `cenacle council --dry-run` before
+each request. Both check the Lua configuration and launch no agents.
+
+| Check | `validate` | `council --dry-run` |
+| --- | --- | --- |
+| Configuration structure and command syntax | Yes | Yes |
+| Executable availability and sample hook responses | Yes | No |
+| Caller exclusions, selection and exclusive access | No | Yes |
+| Requested resume IDs and resume support | No | Yes |
+
+Resume checks cover ID syntax and command preparation. Neither command
+confirms session existence, authentication, model availability, CLI flag
+support or live response formats.
+
+### Preview a request
+
+With the [review skill example](#use-a-skill-for-a-task), run
+`cenacle council --from luna --type review --dry-run` to see the recipients
+and guidance for the parent.
+
+```json
+{
+  "type": "review",
+  "skills": ["code-review"],
+  "agents": ["deepseek", "helium", "local_model"]
+}
+```
+
+The parent consults the listed `skills` locally and uses any `prompt` to
+prepare the brief. Unconfigured fields are omitted. The agent list contains
+only eligible names, sorted alphabetically.
+
+For debugging, run `cenacle council --from luna --type review --dry-run --verbose`.
+This keeps the same checks and returns the previous detailed JSON format,
+including caller, exclusions and an `agents` object keyed by name. Scripts
+that read `agents.<name>.argv` from previews should add `--verbose`.
+The flag requires `--dry-run`.
 
 ## Run a council
 
 **Treat project configurations as executable code.** A project can change the
-commands and recipients. Preview evaluates the configuration in a restricted
-Lua VM without starting processes or calling the selected input and output
-functions. Inspect `argv`, hook flags, instructions and concurrency. Read
-the actual functions in the source. Preview cannot verify authentication,
-installation or whether a command honors its permissions.
+commands and recipients. A preview evaluates the configuration in a restricted
+Lua VM without launching agents or calling the selected input and output
+functions. For unfamiliar configurations, inspect `--dry-run --verbose`
+and the Lua source before dispatch. A preview cannot verify whether a
+command honors its permissions.
 Live calls can consume quota and send project material to external providers.
 
 ```sh
@@ -300,9 +333,9 @@ Killing Cenacle itself with SIGKILL prevents cleanup. Inspect the
 working tree before retrying an interrupted implementation. Cenacle caps each
 output stream at 8 MiB per agent and never automatically retries.
 
-Stdout contains a JSON report with the selected `type`, caller, exclusions,
-and results keyed by agent name. Here is a successful code review with
-`--from luna --agent helium`.
+After execution, stdout contains a JSON report with the selected `type`,
+caller, exclusions and results keyed by agent name. Here is a successful
+code review with `--from luna --agent helium`.
 
 ```json
 {
@@ -321,7 +354,7 @@ and results keyed by agent name. Here is a successful code review with
 }
 ```
 
-Preview entries use `selected`. Failed agents have `status: "failed"` and an
+Verbose preview entries use `selected`. Failed agents have `status: "failed"` and an
 `error` field. Exit 0 means all selected calls succeeded or a preview succeeded.
 Exit 1 can include partial results, so read stdout even on failure. Setup errors
 go to stderr without a report. Invalid CLI syntax exits 2.

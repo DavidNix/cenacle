@@ -310,8 +310,13 @@ authentication and responses that need separate verification.
 When a task references skills, `unchecked` also lists `skill_availability`.
 Only the parent can verify which skills it can access.
 
-Preview each task and continuation with the actual caller. For the example
-roster, a caller named `helium` can run these checks.
+### Request validation
+
+Preview each task and continuation with the actual caller. Both preview
+formats check config structure, exclusions, selection, concurrency, resume
+support and session ID syntax. They skip executable checks and hook calls.
+They cannot confirm that a session exists. For the example roster, a caller
+named `helium` can run these checks.
 
 ```sh
 cenacle council --from helium --type plan --dry-run
@@ -321,10 +326,20 @@ cenacle council --from helium --type review --dry-run
 cenacle council --from helium --type build --agent luna --dry-run
 ```
 
-Check recipients, argv, instructions, scratch files, hook flags and
-concurrency. Inspect the Lua functions in the source. A preview evaluates
-the roster without calling the hooks or launching any agents. Actual
-commands can run arbitrary programs. Test new protocols with a local stand-in.
+The default JSON contains `type`, a list of selected names in `agents` and
+any [parent guidance](#parent-guidance). If selection fails, read stderr
+and fix the request before dispatching.
+
+For setup and debugging, add `--verbose` to the preview.
+
+```sh
+cenacle council --from helium --type plan --dry-run --verbose
+```
+
+This returns the detailed report with `agents` keyed by name. Inspect the
+resolved argv, instructions, scratch files, hook flags and concurrency.
+Check the Lua functions in the source. Actual commands can run arbitrary
+programs. Test new protocols with a local stand-in.
 
 ## Troubleshooting
 
