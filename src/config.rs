@@ -157,7 +157,7 @@ pub struct Agent {
     pub concurrency: Concurrency,
 }
 
-fn check_name(name: &str) -> Result<()> {
+pub fn check_name(name: &str) -> Result<()> {
     ensure!(
         !name.is_empty()
             && !name.starts_with('-')
@@ -470,25 +470,23 @@ impl Config {
     }
 
     pub fn select(
-        mut self,
+        &mut self,
         kind: &str,
         excluded: &[String],
         name: Option<&str>,
         resumes: &BTreeMap<String, String>,
     ) -> Result<Task> {
-        // The caller can be external to the configured roster.
-        for id in excluded {
-            check_name(id).with_context(|| format!("invalid value for --from: {id:?}"))?;
-        }
-        let mut task = self.tasks.remove(kind).with_context(|| {
+        let Some(task) = self.tasks.get_mut(kind) else {
             let names = self
                 .tasks
                 .keys()
                 .map(String::as_str)
                 .collect::<Vec<_>>()
                 .join(", ");
-            format!("unknown type {kind:?}. Configured types: {names}")
-        })?;
+            bail!("unknown type {kind:?}. Configured types: {names}");
+        };
+        // Retain all configured names for diagnostics on subsequent types.
+        let mut task = std::mem::take(task);
         let agents = &mut task.agents;
         agents.retain(|key, _| {
             !excluded.contains(key)
@@ -505,20 +503,6 @@ impl Config {
             !agents.is_empty(),
             "no eligible agents for {kind:?} after filtering by name and excluding {excluded:?}"
         );
-        if agents.len() > 1
-            && let Some((name, _)) = agents
-                .iter()
-                .find(|(_, agent)| agent.concurrency == Concurrency::Exclusive)
-        {
-            let hint = if resumes.is_empty() {
-                "choose one with --agent NAME"
-            } else {
-                "resume that agent separately"
-            };
-            bail!(
-                "multiple agents selected but {kind}.{name} requires exclusive access to this council. {hint}"
-            );
-        }
         Ok(task)
     }
 

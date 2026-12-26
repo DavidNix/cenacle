@@ -13,6 +13,9 @@ use tempfile::TempDir;
 #[path = "support/recipes.rs"]
 mod recipes;
 
+#[path = "council/multiple.rs"]
+mod multiple;
+
 const CONFIG_GUIDE: &str = include_str!("../skills/cenacle/references/config.md");
 const COMMANDS: [&str; 4] = ["codex", "claude", "agy", "opencode"];
 
