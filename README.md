@@ -1,6 +1,6 @@
 # Cenacle
 
-**Give your coding agent a second opinion.**
+**Give your agent a second, or third, opinion.**
 
 Cenacle lets your agent ask other coding agents to challenge a plan, review a
 diff, or implement a change. Your agent compares their answers and brings the
@@ -16,7 +16,7 @@ OpenCode, and Claude Code, or add another CLI through configuration alone.
 
 ## Why Cenacle?
 
-A *cenacle* is a small circle of people who share an interest, especially
+A *cenacle* is an old word. It's a small circle of people who share an interest, especially
 writers. A writer might share a draft with a few trusted readers to find out
 what they missed. Cenacle gives your coding agent that same circle.
 
