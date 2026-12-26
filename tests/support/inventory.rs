@@ -12,7 +12,6 @@ use tempfile::TempDir;
 
 pub const PANEL: [&str; 3] = ["helium", "luna", "nixlab"];
 const COMMANDS: [&str; 3] = ["agy", "codex", "opencode"];
-const DRIVER: &str = "inventory-test";
 const SOURCE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/inventory");
 #[path = "recipes.rs"]
 mod recipes;
@@ -186,7 +185,7 @@ impl Inventory {
         );
     }
 
-    fn invoke(&self, from: &str, args: &[&str], prompt: &str) -> Output {
+    fn invoke(&self, args: &[&str], prompt: &str) -> Output {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_cenacle"));
         if let Some(bin) = &self.fake_bin {
             // No fallback to a real executable, even if a stand-in is missing.
@@ -204,7 +203,6 @@ impl Inventory {
             .env_remove("GIT_INDEX_FILE")
             .args(["council", "--config"])
             .arg(self.root.path().join("live.lua"))
-            .args(["--from", from])
             .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -240,26 +238,8 @@ impl Inventory {
         }
     }
 
-    pub fn excluded(&self) {
-        let args = ["--type", "plan", "--agent", "helium", "--dry-run"];
-        let out = self.invoke("inventory-test,helium,luna", &args, "");
-        assert!(!out.status.success());
-        assert!(String::from_utf8_lossy(&out.stderr).contains("no eligible"));
-        let out = self.invoke(
-            "inventory-test,helium,luna",
-            &["--type", "plan", "--dry-run"],
-            "",
-        );
-        assert!(out.status.success(), "{out:?}");
-        let report: Value = serde_json::from_slice(&out.stdout).unwrap();
-        assert_eq!(
-            report,
-            serde_json::json!({"type":"plan", "agents":["nixlab"]})
-        );
-    }
-
     fn run(&self, args: &[&str], expected: &[&str], prompt: &str) -> Value {
-        let out = self.invoke(DRIVER, args, prompt);
+        let out = self.invoke(args, prompt);
         assert!(out.status.success(), "{out:?}");
         let mut report: Value = serde_json::from_slice(&out.stdout).unwrap();
         let agents = report["agents"].as_object().unwrap();

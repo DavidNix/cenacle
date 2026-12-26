@@ -124,10 +124,20 @@ fn offline_inventory_planning() {
 }
 
 #[test]
-fn offline_inventory_reviews_and_exclusions() {
-    Inventory::new(false).excluded();
+fn offline_inventory_reviews() {
     review_plan(false);
     review_code(false);
+}
+
+#[test]
+fn offline_inventory_review_with_only_the_named_reviewers() {
+    let repo = Inventory::new(false);
+    repo.verify_diff();
+    repo.call(
+        &["--type", "review", "--agent", "luna", "--agent", "helium"],
+        &["luna", "helium"],
+        &format!("{READ_ONLY} Review the diff for payment regressions.\n{DIFF}"),
+    );
 }
 
 #[test]

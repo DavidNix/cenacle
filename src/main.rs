@@ -90,14 +90,6 @@ enum Outcome {
 }
 
 #[derive(Serialize)]
-struct Report<'a> {
-    from: &'a str,
-    excluded_agents: Vec<String>,
-    #[serde(flatten)]
-    tasks: ByType<TaskReport>,
-}
-
-#[derive(Serialize)]
 struct TaskReport {
     role: String,
     task: String,
@@ -111,13 +103,7 @@ async fn council(mut request: Request) -> Result<ExitCode> {
         std::env::var_os("CENACLE_CHILD").is_none(),
         "nested council calls are disabled"
     );
-    let mut excluded_agents = Vec::new();
-    for name in &request.from {
-        if !excluded_agents.contains(name) {
-            excluded_agents.push(name.clone());
-        }
-    }
-    let prepared = request.prepare(&excluded_agents)?;
+    let prepared = request.prepare()?;
     if request.dry_run && !request.verbose {
         let previews = prepared
             .into_iter()
@@ -212,12 +198,7 @@ async fn council(mut request: Request) -> Result<ExitCode> {
         .values()
         .flat_map(|task| task.agents.values())
         .any(|r| matches!(r, Outcome::Failed { .. }));
-    let report = Report {
-        from: &request.from[0],
-        excluded_agents,
-        tasks: reports.into(),
-    };
-    println!("{}", serde_json::to_string_pretty(&report)?);
+    println!("{}", serde_json::to_string_pretty(&ByType::from(reports))?);
     Ok(if failed {
         ExitCode::FAILURE
     } else {

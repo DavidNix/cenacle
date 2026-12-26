@@ -1,5 +1,5 @@
 //! Resolve every task and its scoped flags before handing any calls to the supervisor.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io::{self, IsTerminal, Read};
 use std::path::PathBuf;
@@ -16,9 +16,6 @@ use crate::session;
 
 #[derive(Args)]
 pub struct Request {
-    /// Caller first, then other names to exclude from every task. Repeat --from or use commas
-    #[arg(long, env = "CENACLE_FROM", required = true, value_delimiter = ',')]
-    pub from: Vec<String>,
     /// Read only this file, bypassing both home and project configuration
     #[arg(long, value_name = "FILE")]
     config: Option<PathBuf>,
@@ -31,7 +28,7 @@ pub struct Request {
     /// Critique the plan outside the checkout. With multiple types this applies only to --type plan
     #[arg(long)]
     review_plan: bool,
-    /// Select one agent per task. With multiple types use --agent TYPE:NAME
+    /// Run only these agents (default: all). Repeat for a subset. With multiple types use TYPE:NAME
     #[arg(long, value_name = "NAME")]
     agent: Vec<String>,
     /// Override a selected agent's model. Repeat as needed. With multiple types use TYPE:NAME=MODEL
@@ -47,7 +44,7 @@ pub struct Request {
     /// Use 'cenacle validate' to check executables and exercise hooks with sample data.
     #[arg(long)]
     pub dry_run: bool,
-    /// Include commands, arguments, exclusions and execution settings in a --dry-run for debugging
+    /// Include commands, arguments and execution settings in a --dry-run for debugging
     #[arg(long, requires = "dry_run")]
     pub verbose: bool,
     /// Text for one type, or a JSON object mapping each type to its brief. Use - or omit to read stdin
@@ -56,7 +53,7 @@ pub struct Request {
 
 #[derive(Default)]
 struct Targets {
-    agent: Option<String>,
+    agents: BTreeSet<String>,
     resumes: BTreeMap<String, String>,
     models: BTreeMap<String, String>,
 }
@@ -121,10 +118,8 @@ impl Request {
         for address in &self.agent {
             let (task, name) = target(&mut tasks, "--agent", address)?;
             ensure!(
-                task.agent.replace(name.to_owned()).is_none(),
-                conflict(format!(
-                    "only one --agent per task, got another selection {address:?}"
-                ))
+                task.agents.insert(name.to_owned()),
+                conflict(format!("duplicate --agent target {address:?}"))
             );
         }
         for pair in &self.resume {
@@ -153,7 +148,7 @@ impl Request {
         for (kind, target) in &tasks {
             if !target.resumes.is_empty() {
                 ensure!(
-                    target.agent.is_none(),
+                    target.agents.is_empty(),
                     conflict(format!(
                         "--resume cannot be used with --agent in task {kind:?}"
                     ))
@@ -169,18 +164,14 @@ impl Request {
         Ok(tasks)
     }
 
-    pub fn prepare(&self, excluded: &[String]) -> Result<BTreeMap<String, PreparedTask>> {
+    pub fn prepare(&self) -> Result<BTreeMap<String, PreparedTask>> {
         let targets = self.targets()?;
         let multiple = targets.len() > 1;
-        for name in excluded {
-            config::check_name(name)
-                .with_context(|| format!("invalid value for --from: {name:?}"))?;
-        }
         let mut config = Config::load(self.config.as_deref())?;
         let mut tasks = BTreeMap::new();
         for (kind, mut target) in targets {
             let review_plan = self.review_plan && kind == "plan";
-            let task = config.select(&kind, excluded, target.agent.as_deref(), &target.resumes)?;
+            let task = config.select(&kind, &target.agents, &target.resumes)?;
             for name in target.models.keys() {
                 ensure!(
                     task.agents.contains_key(name),

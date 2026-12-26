@@ -2,8 +2,35 @@
 use super::{CONFIG_GUIDE, Fixture, assert_gone, recipes, rejects, report, wait_until};
 use serde_json::json;
 
-const BOTH: &[&str] = &["--from", "parent", "--type", "review", "--type", "security"];
+const BOTH: &[&str] = &["--type", "review", "--type", "security"];
 const BRIEFS: &str = r#"{"security":"Trace data flow.","review":"Check the logic."}"#;
+
+#[test]
+fn repeated_qualified_agent_selections_stay_within_their_tasks() {
+    let f = Fixture::new();
+    f.install_panel();
+    let args = [
+        "--type",
+        "review",
+        "--type",
+        "plan",
+        "--agent",
+        "review:codex",
+        "--agent",
+        "plan:codex",
+        "--agent",
+        "review:agy",
+        "--dry-run",
+    ];
+    assert_eq!(
+        report(f.council(&args, ""), 0),
+        json!({"tasks": {
+            "plan": {"agents":["codex"]},
+            "review": {"agents":["agy","codex"]}
+        }})
+    );
+    f.no_calls();
+}
 
 #[test]
 fn previews_scope_guidance_selection_and_overrides_to_each_type() {
@@ -17,8 +44,6 @@ fn previews_scope_guidance_selection_and_overrides_to_each_type() {
         "review:neon",
         "--type",
         "review",
-        "--from",
-        "parent",
         "--model",
         "security:neon=provider/large:latest",
         "--type",
@@ -35,8 +60,8 @@ fn previews_scope_guidance_selection_and_overrides_to_each_type() {
         }})
     );
     let debug = f.verbose_preview(&args);
-    assert_eq!(debug["from"], "parent");
-    assert_eq!(debug["excluded_agents"], json!(["parent"]));
+    assert!(debug.get("from").is_none());
+    assert!(debug.get("excluded_agents").is_none());
     for (task, model) in [("review", "small"), ("security", "provider/large:latest")] {
         let details = &debug["tasks"][task];
         assert_eq!(details["skills"], compact["tasks"][task]["skills"]);
@@ -202,18 +227,14 @@ fn ambiguous_conflicting_and_ineligible_targets_never_start_a_partial_council() 
             "cannot be used",
         ),
         (
-            vec!["--from", "astra", "--agent", "security:astra"],
+            vec!["--agent", "security:astra", "--agent", "security:missing"],
             "no eligible",
         ),
+        (vec!["--resume", "review:missing=id"], "no eligible"),
         (
-            vec!["--from", "neon", "--resume", "review:neon=id"],
-            "no eligible",
-        ),
-        (
-            vec!["--from", "neon", "--model", "review:neon=x"],
+            vec!["--agent", "review:astra", "--model", "review:neon=x"],
             "--model",
         ),
-        (vec!["--from", "review:neon"], "--from"),
         (vec!["--review-plan"], "planner role"),
     ] {
         for tail in [&[][..], &["--dry-run"], &["--dry-run", "--verbose"]] {
@@ -261,10 +282,7 @@ fn partial_failure_keeps_other_tasks_and_single_task_output_is_unchanged() {
         result["tasks"]["security"]["agents"]["a"]["status"],
         "failed"
     );
-    let single = report(
-        f.council(&["--from", "parent", "--agent", "review:a"], BRIEFS),
-        0,
-    );
+    let single = report(f.council(&["--agent", "review:a"], BRIEFS), 0);
     assert_eq!(single["type"], "review");
     assert!(single.get("tasks").is_none());
     assert_eq!(single["agents"], result["tasks"]["review"]["agents"]);
@@ -272,7 +290,7 @@ fn partial_failure_keeps_other_tasks_and_single_task_output_is_unchanged() {
 }
 
 #[test]
-fn shared_agent_has_independent_lua_hooks_and_results_and_global_exclusions() {
+fn shared_agent_has_independent_lua_hooks_and_results_per_task() {
     let f = Fixture::new();
     f.configure(
         r#"
@@ -304,8 +322,12 @@ printf '{"brief":"%s","model":"%s"}\n' "$(/bin/cat)" "$1"
     )
     .unwrap();
     let args = [
-        "--from",
-        "astra",
+        "--agent",
+        "security:neon",
+        "--agent",
+        "review:neon",
+        "--agent",
+        "audit:neon",
         "--type",
         "security",
         "--type",
@@ -334,7 +356,7 @@ printf '{"brief":"%s","model":"%s"}\n' "$(/bin/cat)" "$1"
             json!({"neon":{"status":"ok","answer":answer,"session_id":id}})
         );
     }
-    f.no_calls(); // The excluded codex stand-in never ran.
+    f.no_calls(); // Only the selected echo-agent ran.
 }
 
 #[test]
@@ -342,8 +364,6 @@ fn critique_isolation_and_resumption_are_scoped_to_their_own_tasks() {
     let f = Fixture::new();
     f.install_panel();
     let args = [
-        "--from",
-        "parent",
         "--type",
         "plan",
         "--type",
@@ -392,28 +412,17 @@ fn cli_conflicts_still_exit_two_and_unknown_types_list_the_whole_roster() {
     let f = Fixture::new();
     f.install_panel();
     for args in [
-        &["--agent", "codex", "--agent", "agy"][..],
+        &["--agent", "codex", "--agent", "review:codex"][..],
         &["--resume", "codex=id", "--agent", "codex"],
         &["--resume", "codex=id", "--review-plan"],
         &["--type", "review", "--type", "review"],
     ] {
-        let out = f.council(&[&["--from", "parent", "--dry-run"][..], args].concat(), "");
+        let out = f.council(&[&["--dry-run"][..], args].concat(), "");
         assert_eq!(out.status.code(), Some(2), "{out:?}");
         rejects(out, "error:");
     }
     rejects(
-        f.council(
-            &[
-                "--from",
-                "parent",
-                "--type",
-                "review",
-                "--type",
-                "unknown",
-                "--dry-run",
-            ],
-            "",
-        ),
+        f.council(&["--type", "review", "--type", "unknown", "--dry-run"], ""),
         "Configured types: build, plan, review",
     );
     f.no_calls();

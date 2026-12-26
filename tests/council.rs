@@ -129,7 +129,7 @@ fn init_creates_empty_tasks_and_a_commands_directory_and_never_overwrites_the_us
     let f = Fixture::new();
     let dir = f.home.path().join(".config/cenacle");
     let path = dir.join("config.lua");
-    rejects(f.council(&["--from", "outside"], ""), "cenacle init");
+    rejects(f.council(&[], ""), "cenacle init");
     f.init();
     let source = fs::read_to_string(&path).unwrap();
     for name in COMMANDS {
@@ -137,10 +137,7 @@ fn init_creates_empty_tasks_and_a_commands_directory_and_never_overwrites_the_us
     }
     assert_eq!(fs::read_dir(dir.join("commands")).unwrap().count(), 0);
     for kind in ["plan", "build", "review"] {
-        rejects(
-            f.council(&["--from", "outside", "--type", kind, "--dry-run"], ""),
-            "no eligible",
-        );
+        rejects(f.council(&["--type", kind, "--dry-run"], ""), "no eligible");
     }
     fs::write(&path, "return {}").unwrap();
     rejects(f.command().arg("init").output().unwrap(), "cannot create");
@@ -149,49 +146,58 @@ fn init_creates_empty_tasks_and_a_commands_directory_and_never_overwrites_the_us
 }
 
 #[test]
-fn multiple_callers_exclude_every_matching_agent_and_preserve_the_brief() {
-    for args in [
-        &["--from", "claude,codex", "Review this"][..],
-        &["--from", "claude", "--from", "codex,claude", "Review this"],
-    ] {
-        let f = Fixture::new();
-        f.install_panel();
-        f.configure(r#"return { review = { other = { command = "codex exec --model other" } } }"#);
-        let result = report(f.council(args, ""), 0);
-        assert_eq!(result["from"], "claude");
-        assert_eq!(result["excluded_agents"], json!(["claude", "codex"]));
-        assert!(result.get("excluded_harnesses").is_none());
-        assert_eq!(result["agents"].as_object().unwrap().len(), 3);
-        for id in ["codex", "claude"] {
-            assert!(result["agents"].get(id).is_none());
-        }
-        // The fourth reviewer happens to use the same CLI as the excluded agent.
-        assert_eq!(result["agents"]["other"]["status"], "ok");
-        assert!(f.recorded("codex", "args").contains("--model\nother"));
-        assert!(!f.home.path().join("claude.args").exists());
-        assert!(f.recorded("opencode", "stdin").ends_with("Review this"));
-        assert_eq!(result["agents"]["agy"]["status"], "ok");
+fn review_ignores_legacy_environment_and_rejects_removed_flags() {
+    let f = Fixture::new();
+    f.install_panel();
+    let preview = report(
+        f.command()
+            .env("CENACLE_FROM", "codex")
+            .env("CENACLE_EXCLUDE", "agy,claude")
+            .args(["council", "--dry-run"])
+            .output()
+            .unwrap(),
+        0,
+    );
+    assert_eq!(
+        preview,
+        json!({"type":"review", "agents":["agy", "claude", "codex", "opencode"]})
+    );
+    for flag in ["--from", "--exclude"] {
+        let out = f.council(&[flag, "codex", "--dry-run"], "");
+        assert_eq!(out.status.code(), Some(2));
+        rejects(out, flag);
+    }
+    f.no_calls();
+}
+
+#[test]
+fn repeated_agent_selects_exactly_that_subset_for_preview_and_dispatch() {
+    let f = Fixture::new();
+    f.install_panel();
+    let args = ["--agent", "codex", "--agent", "agy"];
+    let preview = report(f.council(&[&args[..], &["--dry-run"]].concat(), ""), 0);
+    assert_eq!(preview, json!({"type":"review", "agents":["agy","codex"]}));
+    f.no_calls();
+    let result = report(f.council(&args, "Review only the diff."), 0);
+    assert_eq!(result["agents"].as_object().unwrap().len(), 2);
+    for id in ["agy", "codex"] {
+        assert_eq!(result["agents"][id]["status"], "ok");
+    }
+    for id in ["claude", "opencode"] {
+        assert!(!f.home.path().join(format!("{id}.args")).exists());
     }
 }
 
 #[test]
-fn multi_agent_environment_and_explicit_override_work_in_preview() {
+fn any_unavailable_target_rejects_the_whole_selection_before_launch() {
     let f = Fixture::new();
     f.install_panel();
-    let mut cmd = f.command();
-    cmd.env("CENACLE_FROM", "codex,claude,agy")
-        .args(["council", "--dry-run"]);
-    let env = report(cmd.output().unwrap(), 0);
-    assert_eq!(env, json!({"type":"review", "agents":["opencode"]}));
-    let explicit = report(cmd.args(["--from", "opencode,agy"]).output().unwrap(), 0);
-    assert_eq!(
-        explicit,
-        json!({"type":"review", "agents":["claude", "codex"]})
-    );
-    let details = report(cmd.arg("--verbose").output().unwrap(), 0);
-    assert_eq!(details["excluded_agents"], json!(["opencode", "agy"]));
-    assert_eq!(details["agents"]["claude"]["status"], "selected");
-    assert_eq!(details["agents"]["codex"]["status"], "selected");
+    for name in ["missing", "invalid/name"] {
+        let args = ["--agent", "codex", "--agent", name];
+        for mode in [&[][..], &["--dry-run"], &["--dry-run", "--verbose"]] {
+            rejects(f.council(&[&args[..], mode].concat(), "Review"), name);
+        }
+    }
     f.no_calls();
 }
 
@@ -209,7 +215,7 @@ fn compact_and_debug_previews_apply_the_same_checks_without_running_hooks() {
             },
         }"#,
     );
-    let args = ["--from", "parent", "--type", "audit", "--dry-run"];
+    let args = ["--type", "audit", "--dry-run"];
     for extra in [&[][..], &["--verbose"]] {
         let flags = [&args[..], extra].concat();
         rejects(f.council(&flags, ""), "exclusive");
@@ -240,93 +246,71 @@ fn compact_and_debug_previews_apply_the_same_checks_without_running_hooks() {
 fn verbose_requires_a_dry_run() {
     let f = Fixture::new();
     f.configure(r#"return {review = {{name = "one", command = "codex"}}}"#);
-    let out = f.council(&["--from", "parent", "--verbose", "review"], "");
+    let out = f.council(&["--verbose", "review"], "");
     assert_eq!(out.status.code(), Some(2));
     rejects(out, "--dry-run");
     f.no_calls();
 }
 
 #[test]
-fn multiple_exclusions_fail_safely_for_invalid_and_empty_panels() {
+fn default_review_starts_a_fresh_session_for_every_reviewer_with_the_same_diff() {
     let f = Fixture::new();
     f.install_panel();
-    rejects(
-        f.council(&["--from", "codex,bad id", "Review"], ""),
-        "invalid value",
-    );
-    rejects(
-        f.council(&["--from", "codex,claude,agy,opencode", "Review"], ""),
-        "no eligible",
-    );
-    rejects(
-        f.council(
-            &["--from", "codex,claude", "--agent", "claude", "Review"],
-            "",
-        ),
-        "no eligible",
-    );
-    f.no_calls();
-}
-
-#[test]
-fn each_caller_gets_three_independent_code_reviews_with_the_same_multiline_diff() {
-    for caller in COMMANDS {
-        let f = Fixture::new();
-        f.install_panel();
-        let brief = "Adversarial review\n+ try 'quotes' $(touch injected) 💡\n";
-        let result = report(f.council(&["--from", caller, "-"], brief), 0);
-        assert_eq!(result["task"], "review_code");
-        assert_eq!(result["from"], caller);
-        assert_eq!(result["agents"].as_object().unwrap().len(), 3);
-        assert!(!f.home.path().join(format!("{caller}.args")).exists());
-        for id in COMMANDS.into_iter().filter(|id| *id != caller) {
-            let reply = &result["agents"][id];
-            assert_eq!(
-                reply["answer"].as_str().unwrap().trim(),
-                format!("{id} reply")
-            );
-            assert_eq!(reply["status"], "ok");
-            assert_eq!(result["role"], "reviewer");
-            assert!(reply.get("harness").is_none());
-            let cwd = PathBuf::from(f.recorded(id, "cwd").trim());
-            assert_eq!(
-                cwd.canonicalize().unwrap(),
-                f.project.join("src").canonicalize().unwrap()
-            );
-            let args = f.recorded(id, "args");
-            let input = f.recorded(id, "stdin");
-            let prompt = match id {
-                "agy" => {
-                    assert!(
-                        args.contains("--input-format\nstream-json\n--output-format\nstream-json")
-                    );
-                    assert!(args.contains("--mode\nplan"));
-                    let event: Value = serde_json::from_str(&input).unwrap();
-                    assert_eq!(event["event"], "user");
-                    event["message"]["content"].as_str().unwrap().to_owned()
-                }
-                "claude" => {
-                    assert!(args.contains("--print\n"));
-                    assert!(args.contains("--permission-mode\nplan"));
-                    assert!(args.contains("--tools\nRead,Glob,Grep"));
-                    input
-                }
-                "codex" => {
-                    assert!(args.starts_with("exec\n"));
-                    assert!(args.contains("--sandbox\nread-only"));
-                    input
-                }
-                _ => {
-                    assert!(args.starts_with("run\n--agent\nplan"));
-                    input
-                }
-            };
-            assert!(!args.contains("Adversarial"));
-            assert!(prompt.contains("Review the code or diff"));
-            assert!(prompt.contains("Do not edit"));
-            assert!(prompt.ends_with(brief));
-            assert!(!prompt.contains("reply"));
-        }
+    let brief = "Adversarial review\n+ try 'quotes' $(touch injected) 💡\n";
+    let result = report(f.council(&["-"], brief), 0);
+    assert_eq!(result["task"], "review_code");
+    assert!(result.get("from").is_none());
+    assert!(result.get("excluded_agents").is_none());
+    assert_eq!(result["agents"].as_object().unwrap().len(), COMMANDS.len());
+    for id in COMMANDS {
+        let reply = &result["agents"][id];
+        assert_eq!(
+            reply["answer"].as_str().unwrap().trim(),
+            format!("{id} reply")
+        );
+        assert_eq!(reply["status"], "ok");
+        assert_eq!(result["role"], "reviewer");
+        assert!(reply.get("harness").is_none());
+        let cwd = PathBuf::from(f.recorded(id, "cwd").trim());
+        assert_eq!(
+            cwd.canonicalize().unwrap(),
+            f.project.join("src").canonicalize().unwrap()
+        );
+        let args = f.recorded(id, "args");
+        let input = f.recorded(id, "stdin");
+        let prompt = match id {
+            "agy" => {
+                assert!(args.contains("--input-format\nstream-json\n--output-format\nstream-json"));
+                assert!(args.contains("--mode\nplan"));
+                let event: Value = serde_json::from_str(&input).unwrap();
+                assert_eq!(event["event"], "user");
+                event["message"]["content"].as_str().unwrap().to_owned()
+            }
+            "claude" => {
+                assert!(args.contains("--print\n"));
+                assert!(args.contains("--permission-mode\nplan"));
+                assert!(args.contains("--tools\nRead,Glob,Grep"));
+                input
+            }
+            "codex" => {
+                assert!(args.starts_with("exec\n"));
+                assert!(args.contains("--sandbox\nread-only"));
+                input
+            }
+            _ => {
+                assert!(args.starts_with("run\n--agent\nplan"));
+                input
+            }
+        };
+        assert!(!args.lines().any(|arg| matches!(
+            arg,
+            "resume" | "--resume" | "--session" | "--conversation" | "--continue" | "--last"
+        )));
+        assert!(!args.contains("Adversarial"));
+        assert!(prompt.contains("Review the code or diff"));
+        assert!(prompt.contains("Do not edit"));
+        assert!(prompt.ends_with(brief));
+        assert!(!prompt.contains("reply"));
     }
 }
 
@@ -343,12 +327,13 @@ fn project_override_replaces_by_name_removes_and_adds_without_losing_other_agent
             instructions = "Check https://localhost/*x*/",
         },
         agy = false,
+        codex = false,
         ["second-codex"] = { command = "codex exec --model different" },
     },
     plan = { new = { command = "agy --mode plan" } },
 }"#,
     );
-    let result = report(f.council(&["--from", "codex", "Check this"], ""), 0);
+    let result = report(f.council(&["Check this"], ""), 0);
     assert_eq!(result["type"], "review");
     let agents = result["agents"].as_object().unwrap();
     assert_eq!(agents.len(), 3);
@@ -369,7 +354,7 @@ fn project_override_replaces_by_name_removes_and_adds_without_losing_other_agent
 }
 
 #[test]
-fn preview_uses_environment_and_nearest_config_without_launching_anything() {
+fn preview_uses_nearest_config_without_launching_anything() {
     let f = Fixture::new();
     f.install_panel();
     f.configure("invalid parent config");
@@ -378,15 +363,9 @@ fn preview_uses_environment_and_nearest_config_without_launching_anything() {
         r#"return { plan = { claude = false } }"#,
     )
     .unwrap();
-    let result = report(
-        f.command()
-            .env("CENACLE_FROM", "agy,opencode")
-            .args(["council", "--role", "planner", "--dry-run", "--verbose"])
-            .output()
-            .unwrap(),
-        0,
-    );
-    assert_eq!(result["agents"].as_object().unwrap().len(), 1);
+    let result = f.verbose_preview(&["--role", "planner"]);
+    assert_eq!(result["agents"].as_object().unwrap().len(), 3);
+    assert!(result["agents"].get("claude").is_none());
     assert_eq!(result["agents"]["codex"]["status"], "selected");
     assert_eq!(result["agents"]["codex"]["argv"][0], "codex");
     f.no_calls();
@@ -398,30 +377,20 @@ fn git_boundary_blocks_parent_project_config() {
     f.install_panel();
     fs::write(f.project.join(".git"), "gitdir: elsewhere").unwrap();
     fs::write(f.home.path().join(".cenacle.lua"), "invalid").unwrap();
-    report(f.council(&["--from", "agy", "--dry-run"], ""), 0);
+    report(f.council(&["--dry-run"], ""), 0);
     f.no_calls();
 }
 
 #[test]
-fn rejects_malformed_caller_empty_brief_wrong_role_recursion_and_self_selection() {
+fn rejects_empty_briefs_unavailable_targets_and_recursion() {
     let f = Fixture::new();
     f.install_panel();
-    rejects(f.council(&[], ""), "--from");
-    rejects(
-        f.council(&["--from", "invalid/caller"], ""),
-        "invalid value",
-    );
-    rejects(f.council(&["--from", "codex"], "   "), "empty");
-    for name in ["codex", "claude-plan", "unknown"] {
-        rejects(
-            f.council(&["--from", "codex", "--agent", name], ""),
-            "no eligible",
-        );
-    }
+    rejects(f.council(&[], "   "), "empty");
+    rejects(f.council(&["--agent", "unknown"], ""), "no eligible");
     rejects(
         f.command()
             .env("CENACLE_CHILD", "1")
-            .args(["council", "--from", "agy", "loop"])
+            .args(["council", "loop"])
             .output()
             .unwrap(),
         "nested",
@@ -447,10 +416,7 @@ fn invalid_overrides_stop_before_any_process_starts() {
         r#"return { review = { { name = "a", command = "claude" }, { name = "a", command = "codex" } } }"#,
     ] {
         f.configure(bad);
-        rejects(
-            f.council(&["--from", "claude", "review"], ""),
-            ".cenacle.lua",
-        );
+        rejects(f.council(&["review"], ""), ".cenacle.lua");
     }
     f.no_calls();
 }
@@ -463,30 +429,10 @@ fn plan_review_reuses_planners_and_keeps_relative_writes_out_of_the_project() {
     let original = "1. Delete the old schema.\n2. Verify data migration.\n";
     fs::write(&plan, original).unwrap();
     fs::write(f.home.path().join("attempt-write"), "").unwrap();
-    let result = report(
-        f.council(&["--from", "codex", "--review-plan", "-"], original),
-        0,
-    );
+    let result = report(f.council(&["--review-plan", "-"], original), 0);
     assert_eq!(result["task"], "review_plan");
     assert_eq!(result["role"], "planner");
-    assert_eq!(result["agents"].as_object().unwrap().len(), 3);
-    assert!(!f.home.path().join("codex.args").exists());
-    let second = report(
-        f.council(
-            &[
-                "--from",
-                "agy",
-                "--role",
-                "planner",
-                "--review-plan",
-                "--agent",
-                "codex",
-            ],
-            original,
-        ),
-        0,
-    );
-    assert_eq!(second["agents"]["codex"]["status"], "ok");
+    assert_eq!(result["agents"].as_object().unwrap().len(), COMMANDS.len());
     assert_eq!(fs::read_to_string(plan).unwrap(), original);
     for id in COMMANDS {
         let dir = PathBuf::from(f.recorded(id, "cwd").trim());
@@ -545,38 +491,22 @@ fn plan_review_reuses_planners_and_keeps_relative_writes_out_of_the_project() {
 fn preview_and_validation_never_fall_back_to_code_review_or_implementation() {
     let f = Fixture::new();
     f.install_panel();
-    let preview = f.verbose_preview(&["--from", "codex,claude", "--review-plan"]);
+    let preview = f.verbose_preview(&["--review-plan", "--agent", "agy", "--agent", "opencode"]);
     assert_eq!(preview["task"], "review_plan");
     assert_eq!(preview["agents"].as_object().unwrap().len(), 2);
     assert_eq!(preview["agents"]["agy"]["status"], "selected");
     assert_eq!(preview["agents"]["opencode"]["status"], "selected");
     for role in ["implementer", "reviewer"] {
         rejects(
-            f.council(
-                &["--from", "codex", "--review-plan", "--role", role, "plan"],
-                "",
-            ),
+            f.council(&["--review-plan", "--role", role, "plan"], ""),
             "planner role",
         );
     }
     rejects(
-        f.council(
-            &[
-                "--from",
-                "codex",
-                "--review-plan",
-                "--agent",
-                "agy-review",
-                "plan",
-            ],
-            "",
-        ),
+        f.council(&["--review-plan", "--agent", "agy-review", "plan"], ""),
         "no eligible",
     );
-    rejects(
-        f.council(&["--from", "codex", "--review-plan"], ""),
-        "empty",
-    );
+    rejects(f.council(&["--review-plan"], ""), "empty");
     f.no_calls();
 }
 
@@ -590,14 +520,8 @@ fn example_planners_use_native_plan_modes_or_read_only_fallback() {
         ("opencode", "--agent", "plan"),
         ("codex", "--sandbox", "read-only"),
     ] {
-        let caller = if id == "codex" { "agy" } else { "codex" };
         let result = report(
-            f.council(
-                &[
-                    "--from", caller, "--role", "planner", "--agent", id, "Plan it",
-                ],
-                "",
-            ),
+            f.council(&["--role", "planner", "--agent", id, "Plan it"], ""),
             0,
         );
         assert_eq!(result["agents"][id]["status"], "ok");
@@ -629,10 +553,7 @@ fn planners_start_together_and_take_one_argument_briefs() {
     },
 }"#,
     );
-    let result = report(
-        f.council(&["--from", "opencode", "--role", "planner", "Plan it"], ""),
-        0,
-    );
+    let result = report(f.council(&["--role", "planner", "Plan it"], ""), 0);
     assert_eq!(result["agents"].as_object().unwrap().len(), 2);
     for id in ["claude", "codex"] {
         let text = f.recorded(id, "stdin");
@@ -646,7 +567,7 @@ fn implementers_require_a_single_target_and_get_native_edit_modes() {
     let f = Fixture::new();
     f.install_panel();
     rejects(
-        f.council(&["--from", "agy", "--role", "implementer", "work"], ""),
+        f.council(&["--role", "implementer", "work"], ""),
         "multiple agents",
     );
     f.no_calls();
@@ -669,18 +590,9 @@ fn implementers_require_a_single_target_and_get_native_edit_modes() {
         ("opencode", "opencode run --agent build", "build"),
     ] {
         f.configure(&format!(r#"return {{ build = {{ chosen = {{ command = {command:?}, concurrency = "exclusive", instructions = "You are an implementer." }} }} }}"#));
-        let caller = if id == "codex" { "agy" } else { "codex" };
         let result = report(
             f.council(
-                &[
-                    "--from",
-                    caller,
-                    "--role",
-                    "implementer",
-                    "--agent",
-                    "chosen",
-                    "Fix it",
-                ],
+                &["--role", "implementer", "--agent", "chosen", "Fix it"],
                 "",
             ),
             0,
@@ -708,7 +620,7 @@ fn missing_command_nonzero_and_malformed_output_preserve_successful_sibling() {
 }"#,
     );
     fs::remove_file(f.home.path().join("bin/claude")).unwrap();
-    let result = report(f.council(&["--from", "opencode", "Review"], ""), 1);
+    let result = report(f.council(&["Review"], ""), 1);
     let agents = &result["agents"];
     assert_eq!(agents["good"]["answer"], "codex reply");
     for (name, msg) in [
@@ -729,7 +641,7 @@ fn missing_command_nonzero_and_malformed_output_preserve_successful_sibling() {
 fn empty_answers_fail_even_when_the_agent_exits_successfully() {
     let f = Fixture::new();
     f.configure(r#"return { review = { blank = { command = "codex exec --model empty" } } }"#);
-    let result = report(f.council(&["--from", "claude", "Review"], ""), 1);
+    let result = report(f.council(&["Review"], ""), 1);
     assert_eq!(result["agents"]["blank"]["error"], "empty answer");
 }
 
@@ -738,7 +650,7 @@ fn large_briefs_and_stderr_do_not_deadlock_or_leak_into_the_report() {
     let f = Fixture::new();
     f.configure(r#"return { review = { busy = { command = "codex exec --model busy" } } }"#);
     let brief = "plan\n".repeat(100000);
-    let result = report(f.council(&["--from", "agy"], &brief), 0);
+    let result = report(f.council(&[], &brief), 0);
     assert_eq!(result["agents"]["busy"]["answer"], "codex reply");
     assert!(f.recorded("codex", "stdin").ends_with(&brief));
 }
@@ -750,14 +662,7 @@ fn custom_type_runs_exact_argv_as_previewed_with_no_shell_or_hidden_flags() {
     f.configure(&format!(
         r#"return {{ ["threat-model"] = {{ skeptic = {{ command = {command:?} }} }} }}"#
     ));
-    let options = [
-        "--from",
-        "claude",
-        "--type",
-        "threat-model",
-        "--agent",
-        "skeptic",
-    ];
+    let options = ["--type", "threat-model", "--agent", "skeptic"];
     let selected = f.verbose_preview(&options);
     assert_eq!(selected["type"], "threat-model");
     let call = &selected["agents"]["skeptic"];
@@ -804,37 +709,28 @@ fn wrappers_and_executable_names_do_not_affect_selection() {
 }"#,
     );
     let result = report(
-        f.council(&["--from", "via-wrapper", "--type", "design", "hello"], ""),
+        f.council(
+            &[
+                "--type", "design", "--agent", "local", "--agent", "second", "hello",
+            ],
+            "",
+        ),
         0,
     );
     assert_eq!(result["agents"].as_object().unwrap().len(), 2);
     assert_eq!(result["agents"]["local"]["answer"], "hello");
     assert_eq!(result["agents"]["second"]["answer"], "hello");
-    rejects(
-        f.council(
-            &[
-                "--from",
-                "via-wrapper",
-                "--type",
-                "design",
-                "--agent",
-                "via-wrapper",
-            ],
-            "",
-        ),
-        "no eligible",
-    );
-    let other = report(
-        f.council(
-            &["--from", "newtool,codex", "--type", "design", "hello"],
-            "",
-        ),
-        0,
-    );
+    for name in ["newtool", "codex"] {
+        rejects(
+            f.council(&["--type", "design", "--agent", name, "hello"], ""),
+            "no eligible",
+        );
+    }
+    let other = report(f.council(&["--type", "design", "hello"], ""), 0);
     assert_eq!(other["agents"].as_object().unwrap().len(), 3);
     assert_eq!(other["agents"]["via-wrapper"]["answer"], "hello");
     rejects(
-        f.council(&["--from", "agy", "--type", "unknown", "--dry-run"], ""),
+        f.council(&["--type", "unknown", "--dry-run"], ""),
         "unknown type",
     );
 }
@@ -848,10 +744,10 @@ fn merge_is_scoped_to_the_type_and_replaces_whole_invocations() {
     review = { claude = false, external = { command = "claude --print" } },
     qa = { claude = { command = "claude -p" } },
 }"#);
-    let preview = |kind| f.verbose_preview(&["--from", "codex", "--type", kind]);
+    let preview = |kind| f.verbose_preview(&["--type", kind]);
     let drafting = preview("plan");
     let plans = drafting["agents"].as_object().unwrap();
-    assert_eq!(plans.len(), 3);
+    assert_eq!(plans.len(), COMMANDS.len());
     assert_eq!(
         plans["claude"]["argv"],
         json!([
@@ -864,7 +760,7 @@ fn merge_is_scoped_to_the_type_and_replaces_whole_invocations() {
         ])
     );
     assert!(plans["claude"].get("instructions").is_none());
-    let critique = f.verbose_preview(&["--from", "codex", "--review-plan"]);
+    let critique = f.verbose_preview(&["--review-plan"]);
     assert_eq!(
         critique["agents"]["claude"]["argv"],
         plans["claude"]["argv"]
@@ -878,7 +774,7 @@ fn merge_is_scoped_to_the_type_and_replaces_whole_invocations() {
     );
     assert_eq!(preview("qa")["agents"]["claude"]["command"], "claude -p");
     assert_eq!(
-        preview("build")["agents"]["opencode"]["concurrency"],
+        f.verbose_preview(&["--type", "build", "--agent", "opencode"])["agents"]["opencode"]["concurrency"],
         "exclusive"
     );
     f.no_calls();
@@ -896,20 +792,17 @@ fn exclusive_agent_must_run_alone_after_selection_in_any_task_type() {
 }"#,
     );
     for tail in ["--dry-run", "work"] {
-        rejects(
-            f.council(&["--from", "agy", "--type", "audit", tail], ""),
-            "scanner",
-        );
+        rejects(f.council(&["--type", "audit", tail], ""), "scanner");
     }
     f.no_calls();
-    let single = f.verbose_preview(&["--from", "agy", "--type", "audit", "--agent", "scanner"]);
+    let single = f.verbose_preview(&["--type", "audit", "--agent", "scanner"]);
     let scanner = &single["agents"]["scanner"];
     assert_eq!(scanner["concurrency"], "exclusive");
     assert!(scanner.get("writes").is_none());
-    let other = f.verbose_preview(&["--from", "agy,scanner", "--type", "audit"]);
+    let other = f.verbose_preview(&["--type", "audit", "--agent", "other"]);
     assert_eq!(other["agents"]["other"]["concurrency"], "parallel");
     let run = report(
-        f.council(&["--from", "other", "--type", "audit", "work"], ""),
+        f.council(&["--type", "audit", "--agent", "scanner", "work"], ""),
         0,
     );
     assert_eq!(run["agents"]["scanner"]["status"], "ok");
@@ -926,7 +819,7 @@ fn exclusive_planner_can_critique_with_read_only_settings_in_isolation() {
         return { plan = { codex { name = "analyst", concurrency = "exclusive" } } }
     "#,
     );
-    let args = ["--from", "agy", "--review-plan", "--agent", "analyst"];
+    let args = ["--review-plan", "--agent", "analyst"];
     let preview = f.verbose_preview(&args);
     let agent = &preview["agents"]["analyst"];
     assert_eq!(agent["concurrency"], "exclusive");
@@ -954,7 +847,7 @@ fn invalid_concurrency_and_obsolete_writes_are_rejected_before_dispatch() {
         }} }}"#
         ));
         rejects(
-            f.council(&["--from", "agy", "--agent", "good", "go"], ""),
+            f.council(&["--agent", "good", "go"], ""),
             "invalid entry review.bad",
         );
     }
@@ -967,7 +860,7 @@ fn plain_text_commands_need_no_hooks() {
     let claude = f.home.path().join("bin/claude");
     fs::write(claude, "#!/bin/sh\n/bin/cat\n").unwrap();
     f.configure(r#"return { review = { focus = { command = "claude --print" } } }"#);
-    let result = report(f.council(&["--from", "codex", "hello"], ""), 0);
+    let result = report(f.council(&["hello"], ""), 0);
     assert_eq!(result["agents"]["focus"]["answer"], "hello");
 }
 
@@ -987,7 +880,7 @@ fn launcher_exit_closes_inherited_pipes_and_removes_helpers() {
     f.configure(r#"return { review = { one = { command = "claude --model orphan" } } }"#);
     let mut child = f
         .command()
-        .args(["council", "--from", "codex", "hello"])
+        .args(["council", "hello"])
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
@@ -1011,7 +904,7 @@ fn signals_clean_up_all_agent_groups_and_isolated_directories() {
         f.configure(r#"return { plan = { one = { command = "claude --model hanging" }, two = { command = "codex --model hanging" } } }"#);
         let mut child = f
             .command()
-            .args(["council", "--from", "agy", "--review-plan", "hello"])
+            .args(["council", "--review-plan", "hello"])
             .spawn()
             .unwrap();
         wait_until(|| {
@@ -1063,26 +956,14 @@ return { writing = { editor = notes, other = { command = "codex exec" } } }
 "#,
     );
     let first = report(
-        f.council(
-            &[
-                "--from", "agy", "--type", "writing", "--agent", "editor", "draft",
-            ],
-            "",
-        ),
+        f.council(&["--type", "writing", "--agent", "editor", "draft"], ""),
         0,
     );
     let editor = &first["agents"]["editor"];
     assert_eq!(editor["session_id"], "story-123");
     assert_eq!(editor["answer"], "final draft");
     assert_eq!(f.recorded("notes", "args"), "start\n");
-    let args = [
-        "--from",
-        "agy",
-        "--type",
-        "writing",
-        "--resume",
-        "editor=story-123",
-    ];
+    let args = ["--type", "writing", "--resume", "editor=story-123"];
     let preview = f.verbose_preview(&args);
     assert_eq!(
         preview["agents"]["editor"]["argv"],
@@ -1101,17 +982,7 @@ return { writing = { editor = notes, other = { command = "codex exec" } } }
     );
     f.no_calls();
     let err = report(
-        f.council(
-            &[
-                "--from",
-                "agy",
-                "--type",
-                "writing",
-                "--resume",
-                "editor=other",
-            ],
-            "test",
-        ),
+        f.council(&["--type", "writing", "--resume", "editor=other"], "test"),
         1,
     );
     assert!(
@@ -1138,43 +1009,20 @@ fn invalid_continuations_never_start_a_fresh_session_or_partial_panel() {
 }"#,
     );
     for (args, error) in [
+        (vec!["--resume", "one=--model"], "invalid session ID"),
+        (vec!["--resume", "one=foo bar"], "invalid session ID"),
+        (vec!["--resume", "one=a", "--resume", "one=b"], "duplicate"),
         (
-            vec!["--from", "agy", "--resume", "one=--model"],
-            "invalid session ID",
-        ),
-        (
-            vec!["--from", "agy", "--resume", "one=foo bar"],
-            "invalid session ID",
-        ),
-        (
-            vec!["--from", "agy", "--resume", "one=a", "--resume", "one=b"],
-            "duplicate",
-        ),
-        (
-            vec!["--from", "agy", "--resume", "one=a", "--resume", "other=b"],
+            vec!["--resume", "one=a", "--resume", "other=b"],
             "no session configured",
         ),
         (
-            vec![
-                "--from",
-                "agy",
-                "--resume",
-                "one=a",
-                "--resume",
-                "missing=b",
-            ],
+            vec!["--resume", "one=a", "--resume", "missing=b"],
             "no eligible",
         ),
+        (vec!["--resume", "one=a", "--review-plan"], "cannot be used"),
         (
-            vec!["--from", "agy,one", "--resume", "one=a"],
-            "no eligible",
-        ),
-        (
-            vec!["--from", "agy", "--resume", "one=a", "--review-plan"],
-            "cannot be used",
-        ),
-        (
-            vec!["--from", "agy", "--resume", "one=a", "--agent", "one"],
+            vec!["--resume", "one=a", "--agent", "one"],
             "cannot be used",
         ),
     ] {
@@ -1195,7 +1043,7 @@ fn invalid_continuations_never_start_a_fresh_session_or_partial_panel() {
           output = function(event) return {{session_id=event.key,answer=event.text}} end
         }} }} }}"#
         ));
-        rejects(f.council(&["--from", "agy", "draft"], ""), "invalid config");
+        rejects(f.council(&["draft"], ""), "invalid config");
     }
     f.no_calls();
 }
@@ -1204,32 +1052,36 @@ fn invalid_continuations_never_start_a_fresh_session_or_partial_panel() {
 fn every_example_planner_reports_its_id_and_resumes_only_when_named() {
     let f = Fixture::new();
     f.install_panel();
-    for caller in ["codex", "claude"] {
-        let base = ["--from", caller, "--type", "plan"];
-        let first = report(f.council(&base, "Plan the rollout."), 0);
-        let mut pairs = vec![];
-        for id in COMMANDS.into_iter().filter(|id| *id != caller) {
-            let agent = &first["agents"][id];
-            assert_eq!(agent["session_id"], format!("{id}-111"));
-            assert_eq!(agent["answer"], format!("{id} reply"));
-            if id == "codex" {
-                assert_eq!(agent["usage"]["input_tokens"], 123);
-            }
-            let initial = f.recorded(id, "args");
-            assert!(!initial.contains("--ephemeral"));
-            assert!(!initial.contains("--no-session-persistence"));
-            if id == "opencode" && caller == "codex" {
-                continue;
-            }
-            pairs.push(format!("{id}={}", agent["session_id"].as_str().unwrap()));
-        }
+    let base = ["--type", "plan"];
+    let first = report(f.council(&base, "Plan the rollout."), 0);
+    for id in COMMANDS {
+        let agent = &first["agents"][id];
+        assert_eq!(agent["session_id"], format!("{id}-111"));
+        assert_eq!(agent["answer"], format!("{id} reply"));
+        let initial = f.recorded(id, "args");
+        assert!(!initial.contains("--ephemeral"));
+        assert!(!initial.contains("--no-session-persistence"));
+    }
+    assert_eq!(first["agents"]["codex"]["usage"]["input_tokens"], 123);
+
+    // Continue two sessions at a time. The other planners must stay idle.
+    for batch in COMMANDS.chunks(2) {
+        let pairs: Vec<_> = batch
+            .iter()
+            .map(|id| {
+                format!(
+                    "{id}={}",
+                    first["agents"][*id]["session_id"].as_str().unwrap()
+                )
+            })
+            .collect();
         let mut args = base.to_vec();
         for pair in &pairs {
             args.extend(["--resume", pair]);
         }
         let second = report(f.council(&args, "Reconsider step two."), 0);
         assert_eq!(second["agents"].as_object().unwrap().len(), pairs.len());
-        if caller == "codex" {
+        if batch.contains(&"codex") {
             assert!(
                 f.recorded("opencode", "stdin")
                     .ends_with("Plan the rollout.")
@@ -1254,7 +1106,7 @@ fn every_example_planner_reports_its_id_and_resumes_only_when_named() {
 fn build_uses_both_overridden_commands_and_inherits_the_output_hook() {
     let f = Fixture::new();
     f.install_panel();
-    let base = ["--from", "claude", "--type", "build"];
+    let base = ["--type", "build"];
     let first = report(
         f.council(
             &[&base[..], &["--agent", "codex"]].concat(),
@@ -1314,7 +1166,7 @@ Flag untested assumptions.]]) },
 }
 "#,
     );
-    let preview = |kind| f.verbose_preview(&["--from", "agy", "--type", kind]);
+    let preview = |kind| f.verbose_preview(&["--type", kind]);
     let review = preview("review");
     assert!(review["agents"].get("claude").is_none());
     assert_eq!(
@@ -1333,11 +1185,11 @@ Flag untested assumptions.]]) },
         "preserve # quotes"
     );
     rejects(
-        f.council(&["--from", "agy", "--type", "commands", "--dry-run"], ""),
+        f.council(&["--type", "commands", "--dry-run"], ""),
         "unknown type",
     );
     f.configure("return {review = {claude = claude{} }}");
-    rejects(f.council(&["--from", "agy", "--dry-run"], ""), "nil value");
+    rejects(f.council(&["--dry-run"], ""), "nil value");
     f.no_calls();
 }
 
@@ -1371,7 +1223,7 @@ fn dry_run_validates_configuration_without_calling_hooks() {
         ),
     ] {
         f.configure(config);
-        rejects(f.council(&["--from", "agy", "--dry-run"], ""), error);
+        rejects(f.council(&["--dry-run"], ""), error);
     }
     f.configure(
         r#"return {review = {one = {
@@ -1380,10 +1232,10 @@ fn dry_run_validates_configuration_without_calling_hooks() {
         output = function() error("ran output") end,
     }}}"#,
     );
-    let preview = f.verbose_preview(&["--from", "agy"]);
+    let preview = f.verbose_preview(&[]);
     assert_eq!(preview["agents"]["one"]["input"], true);
     assert_eq!(preview["agents"]["one"]["output"], true);
-    let result = report(f.council(&["--from", "agy", "hello"], ""), 1);
+    let result = report(f.council(&["hello"], ""), 1);
     assert!(
         result["agents"]["one"]["error"]
             .as_str()
@@ -1417,7 +1269,7 @@ return {review = {
 }}
 "#,
     );
-    let result = report(f.council(&["--from", "agy", "hi"], ""), 1);
+    let result = report(f.council(&["hi"], ""), 1);
     let agents = &result["agents"];
     assert_eq!(agents["valid"]["answer"], "codex reply");
     for (name, msg) in [
@@ -1443,12 +1295,9 @@ return {review = {
 fn no_resume_or_session_leak_from_an_isolated_plan_review() {
     let f = Fixture::new();
     f.install_panel();
-    let preview = f.verbose_preview(&["--from", "codex", "--review-plan"]);
-    let result = report(
-        f.council(&["--from", "codex", "--review-plan"], "Full plan"),
-        0,
-    );
-    for name in ["claude", "agy", "opencode"] {
+    let preview = f.verbose_preview(&["--review-plan"]);
+    let result = report(f.council(&["--review-plan"], "Full plan"), 0);
+    for name in COMMANDS {
         assert!(preview["agents"][name].get("resume").is_none());
         assert!(result["agents"][name].get("session_id").is_none());
     }
@@ -1464,12 +1313,7 @@ fn explicit_config_bypasses_both_rosters_and_never_falls_back() {
         r#"return {review = {only = {command = "codex exec"}}}"#,
     )
     .unwrap();
-    let preview = |file| {
-        f.council(
-            &["--config", file, "--from", "agy", "--dry-run", "--verbose"],
-            "",
-        )
-    };
+    let preview = |file| f.council(&["--config", file, "--dry-run", "--verbose"], "");
     let result = report(preview("../isolated.lua"), 0);
     assert_eq!(result["agents"].as_object().unwrap().len(), 1);
     assert_eq!(result["agents"]["only"]["argv"][0], "codex");
@@ -1505,8 +1349,8 @@ Use file references.]],
             .unwrap()
             .contains(&json!("skill_availability"))
     );
-    let fresh = ["--from", "other", "--agent", "luna"];
-    let resume = ["--from", "other", "--resume", "luna=codex-111"];
+    let fresh = ["--agent", "luna"];
+    let resume = ["--resume", "luna=codex-111"];
     for args in [fresh, resume] {
         let summary = report(f.council(&[&args[..], &["--dry-run"]].concat(), ""), 0);
         assert_eq!(
@@ -1529,15 +1373,9 @@ Use file references.]],
         assert!(preview["agents"]["luna"].get("prompt").is_none());
         assert!(preview["agents"]["luna"].get("skills").is_none());
     }
-    let plan = report(
-        f.council(&["--from", "other", "--type", "plan", "--dry-run"], ""),
-        0,
-    );
+    let plan = report(f.council(&["--type", "plan", "--dry-run"], ""), 0);
     assert_eq!(plan, json!({"type":"plan", "agents":["luna"]}));
-    let critique = report(
-        f.council(&["--from", "other", "--review-plan", "--dry-run"], ""),
-        0,
-    );
+    let critique = report(f.council(&["--review-plan", "--dry-run"], ""), 0);
     assert_eq!(critique, plan);
     f.no_calls();
 
@@ -1568,12 +1406,7 @@ fn task_guidance_merges_by_field_and_can_be_cleared_without_changing_agents() {
             },
         }"#,
     );
-    let preview = || {
-        report(
-            f.council(&["--from", "parent", "--type", "audit", "--dry-run"], ""),
-            0,
-        )
-    };
+    let preview = || report(f.council(&["--type", "audit", "--dry-run"], ""), 0);
     f.configure(r#"return { audit = { {name = "two", command = "claude"} } }"#);
     let inherited = preview();
     assert_eq!(inherited["agents"], json!(["one", "two"]));
@@ -1626,7 +1459,7 @@ fn invalid_task_guidance_is_reported_before_any_dispatch() {
         assert_eq!(error["field"], key);
         assert!(error.get("agent").is_none());
         rejects(
-            f.council(&["--from", "parent", "--type", "plan"], "skip"),
+            f.council(&["--type", "plan"], "skip"),
             &format!("review.{key}"),
         );
     }
@@ -1643,7 +1476,7 @@ fn legacy_agent_keys_are_still_unambiguous_in_a_task() {
         skills = {command = "opencode"},
     }}"#,
     );
-    let preview = f.verbose_preview(&["--from", "outside"]);
+    let preview = f.verbose_preview(&[]);
     assert!(preview.get("prompt").is_none() && preview.get("skills").is_none());
     assert_eq!(preview["agents"]["agents"]["argv"][0], "codex");
     assert_eq!(preview["agents"]["prompt"]["argv"][0], "agy");
@@ -1681,20 +1514,23 @@ fn expanded_tasks_preserve_selection_overrides_and_lua_hooks() {
         json!({"plan":["helium","luna"],"review":["luna"]})
     );
     assert_eq!(result["diagnostics"], json!([]));
-    let preview = f.verbose_preview(&["--from", "parent"]);
+    let preview = f.verbose_preview(&[]);
     assert!(
         preview["agents"]["luna"]["command"]
             .as_str()
             .unwrap()
             .contains("--model local")
     );
-    let critique = f.verbose_preview(&["--from", "luna", "--review-plan"]);
+    let critique = f.verbose_preview(&["--review-plan", "--agent", "helium"]);
     assert_eq!(critique["skills"], json!(["planning"]));
     assert_eq!(critique["agents"]["helium"]["isolated"], true);
     f.no_calls();
-    let review = report(f.council(&["--from", "parent"], "check"), 0);
+    let review = report(f.council(&[], "check"), 0);
     assert_eq!(review["agents"]["luna"]["answer"], "codex reply");
-    let plan = report(f.council(&["--from", "luna", "--type", "plan"], "draft"), 0);
+    let plan = report(
+        f.council(&["--type", "plan", "--agent", "helium"], "draft"),
+        0,
+    );
     assert_eq!(plan["agents"]["helium"]["session_id"], "agy-111");
     assert!(plan["agents"].get("luna").is_none());
 }
@@ -1706,22 +1542,24 @@ fn documented_skills_need_no_prompt_or_child_installation() {
         &["codex", "agy"],
         recipes::code_after(CONFIG_GUIDE, "## Parent guidance"),
     );
-    let preview = report(f.council(&["--from", "helium", "--dry-run"], ""), 0);
+    let preview = report(f.council(&["--dry-run"], ""), 0);
     assert_eq!(
         preview,
-        json!({"type":"review","skills":["code-review"],"agents":["luna"]})
+        json!({"type":"review","skills":["code-review"],"agents":["helium","luna"]})
     );
     f.no_calls();
 
     let brief = "Check correctness and completeness. Rank issues by severity.";
-    let result = report(f.council(&["--from", "helium", "-"], brief), 0);
+    let result = report(f.council(&["-"], brief), 0);
     assert_eq!(result["agents"]["luna"]["answer"], "codex reply");
     assert_eq!(f.recorded("codex", "stdin"), brief);
+    let event: Value = serde_json::from_str(&f.recorded("agy", "stdin")).unwrap();
+    assert_eq!(event["message"]["content"], brief);
     assert!(result.get("skills").is_none());
 }
 
 #[test]
-fn documented_config_selects_one_of_two_builders_after_exclusions() {
+fn documented_config_requires_one_of_two_exclusive_builders() {
     let f = Fixture::new();
     f.install_documented();
     let validation = report(f.command().arg("validate").output().unwrap(), 0);
@@ -1734,22 +1572,19 @@ fn documented_config_selects_one_of_two_builders_after_exclusions() {
             "build": ["deepseek", "luna"],
         })
     );
-    let preview = |from, extra: &[&str]| {
+    let preview = |extra: &[&str]| {
         f.council(
-            &[
-                &["--from", from, "--type", "build", "--dry-run", "--verbose"][..],
-                extra,
-            ]
-            .concat(),
+            &[&["--type", "build", "--dry-run", "--verbose"][..], extra].concat(),
             "",
         )
     };
-    rejects(preview("helium", &[]), "choose one with --agent");
-    rejects(preview("luna", &["--agent", "luna"]), "no eligible");
-    let explicit = report(preview("helium", &["--agent", "luna"]), 0);
-    let filtered = report(preview("deepseek", &[]), 0);
-    assert_eq!(explicit["agents"], filtered["agents"]);
-    let luna = &filtered["agents"]["luna"];
+    rejects(preview(&[]), "choose one with --agent");
+    rejects(
+        preview(&["--agent", "luna", "--agent", "deepseek"]),
+        "exclusive",
+    );
+    let explicit = report(preview(&["--agent", "luna"]), 0);
+    let luna = &explicit["agents"]["luna"];
     assert_eq!(luna["concurrency"], "exclusive");
     assert!(
         luna["command"]
@@ -1757,7 +1592,7 @@ fn documented_config_selects_one_of_two_builders_after_exclusions() {
             .unwrap()
             .contains("--sandbox workspace-write")
     );
-    let other = report(preview("luna", &[]), 0);
+    let other = report(preview(&["--agent", "deepseek"]), 0);
     let deepseek = &other["agents"]["deepseek"];
     assert_eq!(deepseek["concurrency"], "exclusive");
     assert!(
@@ -1774,7 +1609,7 @@ fn documented_project_override_reuses_home_modules_and_can_shadow_them_locally()
     let f = Fixture::new();
     f.install_documented();
     f.configure(recipes::code_after(CONFIG_GUIDE, "## Project overrides"));
-    let preview = |kind| f.verbose_preview(&["--from", "parent", "--type", kind]);
+    let preview = |kind| f.verbose_preview(&["--type", kind]);
     let plan = preview("plan");
     assert!(
         plan["agents"]["luna"]["command"]
@@ -1820,12 +1655,7 @@ fn module_loading_is_restricted_to_regular_lua_files_and_scoped_to_the_config() 
     let f = Fixture::new();
     f.install_panel();
     f.configure(r#"return {review = {one = require("commands.codex"){} }}"#);
-    let preview = || {
-        f.council(
-            &["--from", "agy", "--dry-run", "--config", "../.cenacle.lua"],
-            "",
-        )
-    };
+    let preview = || f.council(&["--dry-run", "--config", "../.cenacle.lua"], "");
     rejects(preview(), "unknown command module");
     let modules = f.project.join("commands");
     symlink(f.home.path().join(".config/cenacle/commands"), &modules).unwrap();
@@ -1887,10 +1717,7 @@ fn input_and_output_share_closures_only_within_one_agent_turn() {
         end
         return { ["custom-type"] = {echo("first"), echo("second")} }
     "#);
-    let report = report(
-        f.council(&["--from", "outside", "--type", "custom-type"], "hello"),
-        0,
-    );
+    let report = report(f.council(&["--type", "custom-type"], "hello"), 0);
     for id in ["first", "second"] {
         assert_eq!(report["agents"][id]["answer"], "hello-1-1");
     }
@@ -1907,16 +1734,16 @@ fn legacy_configs_require_explicit_migration_before_dispatch() {
         rejects(f.command().arg("init").output().unwrap(), "migrate");
         assert_eq!(fs::read_to_string(&legacy).unwrap(), "old roster");
         assert!(!dir.join("config.lua").exists());
-        rejects(f.council(&["--from", "outside", "review"], ""), "migrate");
+        rejects(f.council(&["review"], ""), "migrate");
         fs::write(
             dir.join("config.lua"),
             r#"return { review = { one = { command = "codex" } } }"#,
         )
         .unwrap();
         fs::write(f.project.join(format!(".cenacle.{ext}")), "old override").unwrap();
-        rejects(f.council(&["--from", "outside", "review"], ""), "migrate");
+        rejects(f.council(&["review"], ""), "migrate");
         f.configure("return {}");
-        report(f.council(&["--from", "outside", "--dry-run"], ""), 0);
+        report(f.council(&["--dry-run"], ""), 0);
         f.no_calls();
     }
 }
@@ -1938,7 +1765,7 @@ fn documented_factories_reject_unknown_and_mistyped_options() {
                 return {{ review = {{ test = create {{ {opts} }} }} }}
             "#
             ));
-            rejects(f.council(&["--from", "outside", "--dry-run"], ""), expected);
+            rejects(f.council(&["--dry-run"], ""), expected);
         }
     }
     f.no_calls();
@@ -2095,7 +1922,7 @@ fn array_overrides_resolve_each_hook_in_its_own_layer_and_task() {
         r#"local echo = require("commands.echo")
         return { review = { echo("luna", "project"), echo("local_model", "project") } }"#,
     );
-    let run = |kind| report(f.council(&["--from", "parent", "--type", kind], "hi"), 0);
+    let run = |kind| report(f.council(&["--type", kind], "hi"), 0);
     let review = run("review");
     assert_eq!(review["agents"].as_object().unwrap().len(), 3);
     for (name, layer) in [
@@ -2159,10 +1986,7 @@ fn validate_locates_bad_array_entries_without_inventing_agent_names() {
             .unwrap()
             .contains(&json!("luna"))
     );
-    rejects(
-        f.council(&["--from", "outside", "--type", "plan"], "skip"),
-        "review[1]",
-    );
+    rejects(f.council(&["--type", "plan"], "skip"), "review[1]");
     f.no_calls();
 }
 
@@ -2249,26 +2073,11 @@ printf '{"type":"text","sessionID":"%s","part":{"text":"%s %s"}}\n' "$id" "$turn
     )
     .unwrap();
 
-    let preview = report(
-        f.command()
-            .env("CENACLE_FROM", "deepseek")
-            .args(["council", "--dry-run", "--verbose"])
-            .output()
-            .unwrap(),
-        0,
-    );
+    let local = ["--agent", "local_model"];
+    let preview = f.verbose_preview(&local);
     assert_eq!(preview["agents"].as_object().unwrap().len(), 1);
     assert_eq!(preview["agents"]["local_model"]["argv"][0], "opencode");
-    assert_eq!(preview["excluded_agents"], json!(["deepseek"]));
-
-    for extra in [["--agent", "deepseek"], ["--resume", "deepseek=remote-10"]] {
-        rejects(
-            f.council(&["--from", "deepseek", extra[0], extra[1]], "skip"),
-            "no eligible",
-        );
-    }
-    assert!(!f.home.path().join("remote-10").exists());
-    let first = report(f.council(&["--from", "deepseek"], "read this"), 0);
+    let first = report(f.council(&local, "read this"), 0);
     assert_eq!(
         first["agents"],
         json!({
@@ -2277,8 +2086,7 @@ printf '{"type":"text","sessionID":"%s","part":{"text":"%s %s"}}\n' "$id" "$turn
     );
     assert!(!f.home.path().join("remote-10").exists());
 
-    // A program's basename has no effect unless it is also an agent's name.
-    let plan = ["--from", "opencode", "--type", "plan"];
+    let plan = ["--type", "plan"];
     let initial = report(f.council(&plan, "draft"), 0);
     let agents = &initial["agents"];
     assert_eq!(agents["deepseek"]["session_id"], "remote-10");
@@ -2291,7 +2099,7 @@ printf '{"type":"text","sessionID":"%s","part":{"text":"%s %s"}}\n' "$id" "$turn
     ];
     rejects(
         f.council(
-            &[&plan[..], &["--from", "deepseek"], &resume].concat(),
+            &[&plan[..], &["--resume", "opencode=remote-10"], &resume].concat(),
             "skip",
         ),
         "no eligible",
@@ -2315,8 +2123,6 @@ fn model_overrides_are_per_agent_per_request_and_stay_one_argument() {
     let f = Fixture::new();
     f.install_documented();
     let args = [
-        "--from",
-        "parent",
         "--model",
         "luna=large",
         "--model",
@@ -2342,7 +2148,7 @@ fn model_overrides_are_per_agent_per_request_and_stay_one_argument() {
         assert_eq!(f.recorded(bin, "args"), argv[1..].join("\n") + "\n");
         assert_eq!(result["agents"][name]["status"], "ok");
     }
-    let defaults = f.verbose_preview(&["--from", "parent"]);
+    let defaults = f.verbose_preview(&[]);
     assert!(
         defaults["agents"]["luna"]["command"]
             .as_str()
@@ -2365,7 +2171,7 @@ fn model_overrides_work_on_resume_and_isolated_critique() {
         &["--review-plan"][..],
         &["--type", "plan", "--resume", "writer=claude-111"],
     ] {
-        let args = [&["--from", "parent", "--model", "writer=large"][..], extra].concat();
+        let args = [&["--model", "writer=large"][..], extra].concat();
         let preview = f.verbose_preview(&args);
         let call = &preview["agents"]["writer"];
         assert!(call["command"].as_str().unwrap().contains("--model large"));
@@ -2392,13 +2198,20 @@ fn bad_model_overrides_fail_before_dispatch_in_both_previews_and_execution() {
         vec!["--model", "luna=--help"],
         vec!["--model", "luna=large", "--model", "luna=small"],
         vec!["--model", "unknown=large"],
-        vec!["--model", "helium=small"],
+        vec![
+            "--agent",
+            "deepseek",
+            "--agent",
+            "luna",
+            "--model",
+            "helium=small",
+        ],
         vec!["--model", "fixed=small"],
         vec!["--agent", "luna", "--model", "deepseek=small"],
         vec!["--resume", "luna=codex-111", "--model", "deepseek=small"],
     ] {
         for mode in [&[][..], &["--dry-run"], &["--dry-run", "--verbose"]] {
-            let flags = [&["--from", "helium"][..], &args, mode].concat();
+            let flags = [&args[..], mode].concat();
             rejects(f.council(&flags, "Review"), "--model");
         }
     }
@@ -2419,7 +2232,7 @@ fn only_the_selected_command_needs_to_support_the_requested_override() {
         return { audit = { agent }, plan = { agent } }
     "#,
     );
-    let args = ["--from", "parent", "--model", "critic=local/large#low"];
+    let args = ["--model", "critic=local/large#low"];
     for mode in [
         &["--review-plan"][..],
         &["--type", "plan", "--resume", "critic=test-1"],
@@ -2432,7 +2245,7 @@ fn only_the_selected_command_needs_to_support_the_requested_override() {
         audit["agents"]["critic"]["argv"],
         json!(["codex", "--engine", "local/large#low"])
     );
-    let fixed = f.verbose_preview(&["--from", "parent", "--review-plan"]);
+    let fixed = f.verbose_preview(&["--review-plan"]);
     assert_eq!(
         fixed["agents"]["critic"]["argv"],
         json!(["codex", "--fixed"])

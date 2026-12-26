@@ -472,8 +472,7 @@ impl Config {
     pub fn select(
         &mut self,
         kind: &str,
-        excluded: &[String],
-        name: Option<&str>,
+        selected: &BTreeSet<String>,
         resumes: &BTreeMap<String, String>,
     ) -> Result<Task> {
         let Some(task) = self.tasks.get_mut(kind) else {
@@ -488,21 +487,17 @@ impl Config {
         // Retain all configured names for diagnostics on subsequent types.
         let mut task = std::mem::take(task);
         let agents = &mut task.agents;
-        agents.retain(|key, _| {
-            !excluded.contains(key)
-                && name.is_none_or(|wanted| key == wanted)
-                && (resumes.is_empty() || resumes.contains_key(key))
-        });
-        for key in resumes.keys() {
+        for key in selected.iter().chain(resumes.keys()) {
             ensure!(
                 agents.contains_key(key),
-                "no eligible agent {key:?} to resume for {kind:?}"
+                "no eligible agent {kind}:{key} in the configuration"
             );
         }
-        ensure!(
-            !agents.is_empty(),
-            "no eligible agents for {kind:?} after filtering by name and excluding {excluded:?}"
-        );
+        agents.retain(|key, _| {
+            (selected.is_empty() || selected.contains(key))
+                && (resumes.is_empty() || resumes.contains_key(key))
+        });
+        ensure!(!agents.is_empty(), "no eligible agents for {kind:?}");
         Ok(task)
     }
 
