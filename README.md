@@ -36,6 +36,9 @@ cargo install --locked --path .
 npx skills add . --skill cenacle --agent codex -g
 ```
 
+If you use Mise, [`mise run install`](GUIDE.md#install-the-cli) runs the
+Cargo step with the project's pinned Rust toolchain.
+
 In Codex, ask `$cenacle initialize my config` and tell it which agents to use
 for planning, review, and implementation.
 

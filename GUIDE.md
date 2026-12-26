@@ -20,12 +20,30 @@ Build with Rust, Cargo, a C compiler and the development files for Lua
 `build-essential liblua5.4-dev`. For a nonstandard prefix set `LUA_DIR`
 to the directory containing `include` and `lib`. The CLI runs Lua in-process.
 
-Install Node.js and npm to use the [Skills CLI](https://github.com/vercel-labs/skills).
-From this checkout, install Cenacle and the [cenacle skill](skills/cenacle/SKILL.md)
-for the parent agent.
+### Install the CLI
+
+With [Mise](https://mise.jdx.dev/), run these commands from the checkout.
+`mise install` sets up the Rust and Node.js versions pinned in
+[`mise.toml`](mise.toml) and [`mise.lock`](mise.lock). The separate
+`install` task builds Cenacle and installs it in Cargo's bin directory.
 
 ```sh
-cargo install --locked --path .
+mise trust
+mise install
+mise run install
+cenacle --version
+```
+
+Make sure Cargo's bin directory (usually `~/.cargo/bin`) is on your `PATH`.
+Without Mise, run `cargo install --locked --path .` and install Node.js
+and npm separately.
+
+### Install the skill
+
+Use the [Skills CLI](https://github.com/vercel-labs/skills) to install the
+[cenacle skill](skills/cenacle/SKILL.md) for the parent agent.
+
+```sh
 npx skills add . --list
 npx skills add . --skill cenacle --agent codex -g
 ```
