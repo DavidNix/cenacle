@@ -27,7 +27,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Create ~/.config/cenacle/config.lua and an empty harnesses/ directory
+    /// Create ~/.config/cenacle/config.lua and an empty commands/ directory
     Init,
     /// Validate all configured agents and print JSON diagnostics without launching harnesses
     Validate {

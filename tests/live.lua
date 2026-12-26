@@ -1,7 +1,7 @@
 -- The runner copies the three modules from the skill reference beside this file.
-local codex = require("harnesses.codex")
-local agy = require("harnesses.agy")
-local opencode = require("harnesses.opencode")
+local codex = require("commands.codex")
+local agy = require("commands.agy")
+local opencode = require("commands.opencode")
 
 local panel = {
   codex = codex { model = "gpt-6-luna", effort = "low" },

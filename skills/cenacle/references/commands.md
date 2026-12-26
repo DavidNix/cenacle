@@ -1,10 +1,12 @@
-# Harness recipes
+# Command recipes
 
 Copy each chosen block into the indicated file next to the [configuration](create-config.md).
 Each module returns a Lua function. Calling it with an options table produces
 one complete agent entry. The examples use read-only or planning modes by
 default. Use trusted model identifiers and verify flags with the installed
-CLI. Check both the initial and resumed argv after any change.
+CLI. Check both the initial and resumed argv after any change. In a task
+array, pass `name` to each factory. The factory returns the name with the
+command and hooks so the same module can supply multiple agents.
 Each factory accepts `concurrency = "exclusive"` or `"parallel"`. The
 Codex workspace-write and OpenCode build examples default to exclusive.
 The other examples default to parallel. Each factory calls
@@ -14,12 +16,12 @@ allowlists that you maintain locally. Each `sample_events` list represents
 one synthetic successful response for `cenacle validate`. Keep these examples
 free of secrets and real session IDs.
 
-## harnesses/codex.lua
+## commands/codex.lua
 
 ```lua
 return function(opts)
   check_options(opts, {
-    model = "string", effort = "string", sandbox = "string",
+    name = "string", model = "string", effort = "string", sandbox = "string",
     instructions = "string", concurrency = "string",
   })
   local sandbox = opts.sandbox or "read-only"
@@ -28,6 +30,7 @@ return function(opts)
              .. (opts.effort and " --effort " .. opts.effort or "")
   local base = "codex exec --color never --sandbox " .. sandbox
   return {
+    name = opts.name,
     command = base .. flags .. " --json -",
     resume = base .. " resume" .. flags .. " --json {session_id} -",
     review_command = "codex exec" .. flags
@@ -56,15 +59,16 @@ end
 [Codex](https://developers.openai.com/codex/noninteractive/) uses a read-only
 sandbox for planning. Keep the sandbox option before the resume subcommand.
 
-## harnesses/agy.lua
+## commands/agy.lua
 
 ```lua
 return function(opts)
-  check_options(opts, { model = "string", instructions = "string", concurrency = "string" })
+  check_options(opts, { name = "string", model = "string", instructions = "string", concurrency = "string" })
   local base = "agy" .. (opts.model and " --model " .. opts.model or "")
     .. " --input-format stream-json --output-format stream-json --disable-slash-commands --mode plan"
   local policy = [[ --settings '{"permissions":{"deny":["write_file(*)","command(*)","execute_url(*)","mcp(*)"]}}']]
   return {
+    name = opts.name,
     command = base,
     resume = base .. " --conversation {session_id}",
     review_command = base .. policy,
@@ -95,12 +99,12 @@ end
 [Antigravity](https://antigravity.google/docs/cli/headless/) takes one JSON
 user event and emits a stream. The critique command adds deny rules.
 
-## harnesses/opencode.lua
+## commands/opencode.lua
 
 ```lua
 return function(opts)
   check_options(opts, {
-    model = "string", agent = "string", standalone = "boolean",
+    name = "string", model = "string", agent = "string", standalone = "boolean",
     instructions = "string", concurrency = "string",
   })
   local mode = opts.agent or "plan"
@@ -108,6 +112,7 @@ return function(opts)
   local flags = " --format json" .. (opts.model and " --model '" .. opts.model .. "'" or "")
   local base = "opencode run --agent " .. mode .. (opts.standalone and " --standalone" or "") .. flags
   return {
+    name = opts.name,
     command = base,
     resume = base .. " --session {session_id}",
     review_command = "opencode run --agent plan --standalone" .. flags,
@@ -134,15 +139,16 @@ end
 Use an [OpenCode](https://opencode.ai/docs/cli/) version with standalone mode
 and policy support. The temporary policy denies tool use during plan critiques.
 
-## harnesses/claude.lua
+## commands/claude.lua
 
 ```lua
 return function(opts)
-  check_options(opts, { model = "string", instructions = "string", concurrency = "string" })
+  check_options(opts, { name = "string", model = "string", instructions = "string", concurrency = "string" })
   local base = "claude --print --output-format json --permission-mode plan"
     .. (opts.model and " --model " .. opts.model or "")
   local command = base .. " --strict-mcp-config --tools Read,Glob,Grep"
   return {
+    name = opts.name,
     command = command,
     concurrency = opts.concurrency,
     resume = command .. " --resume {session_id}",
@@ -162,19 +168,20 @@ end
 [Claude Code](https://code.claude.com/docs/en/cli-reference) returns a
 single JSON result here. The critique command turns off tools and persistence.
 
-## Add another harness
+## Add another command
 
 Start from the provider's local headless help. Check how to read stdin, disable
 edits, select a model, start a persistent turn and resume a specific ID. Collect
 a small synthetic or recorded success, failure and follow-up. Test the hooks
 against a local stand-in. For a hypothetical JSON protocol, save the following
-as `harnesses/notes.lua` and use `require("harnesses.notes"){ model = "small" }`.
+as `commands/notes.lua` and use `require("commands.notes"){ name = "editor", model = "small" }`.
 
 ```lua
 return function(opts)
-  check_options(opts, { model = "string", concurrency = "string" })
+  check_options(opts, { name = "string", model = "string", concurrency = "string" })
   local base = string.format("notes --read-only --json --model %s", opts.model)
   return {
+    name = opts.name,
     command = base .. " start",
     concurrency = opts.concurrency,
     resume = base .. " reopen {session_id}",
@@ -192,5 +199,5 @@ return function(opts)
 end
 ```
 
-For a text-only tool, return just `{ command = "notes --print --read-only" }`.
+For a text-only tool, return `{ name = "editor", command = "notes --print --read-only" }`.
 Leave out `resume` until the tool returns a stable ID and can reopen it.

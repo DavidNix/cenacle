@@ -43,10 +43,10 @@ you want. For manual setup, start with the
 
 1. Run `cenacle init` for a new personal configuration. It creates
    `~/.config/cenacle/config.lua` with empty `plan`, `review` and `build`
-   tables and a sibling `harnesses/` directory. No agents are enabled.
+   tables and a sibling `commands/` directory. No agents are enabled.
    It refuses to overwrite existing settings.
-2. Copy the [recipes](skills/cenacle/references/harnesses.md) for your
-   participants into `harnesses/`, or define commands inline. The skill
+2. Copy the [recipes](skills/cenacle/references/commands.md) for your
+   participants into `commands/`, or define commands inline. The skill
    includes examples for Codex, Antigravity, OpenCode and Claude Code.
    All harness names, model choices, flags and protocols live in config.
 3. Edit `config.lua`, run `cenacle validate`, then preview the result with
@@ -56,8 +56,8 @@ you want. For manual setup, start with the
 With the Codex and Antigravity modules installed, a roster can look like this.
 
 ```lua
-local codex = require("harnesses.codex")
-local agy = require("harnesses.agy")
+local codex = require("commands.codex")
+local agy = require("commands.agy")
 local readonly = codex { model = "gpt-6-luna", effort = "low" }
 local planner = agy { model = "gemini-helium-low" }
 
@@ -117,7 +117,7 @@ return { review = { agy = false } }
 ```
 
 A project can import home modules or define its own in an adjacent
-`harnesses/` directory. Local modules take priority for the project layer.
+`commands/` directory. Local modules take priority for the project layer.
 For an isolated roster, pass `--config FILE` to `cenacle council`. This loads
 only that file and its adjacent modules. The harnesses keep their own account
 settings. Existing YAML and JSONC users should
@@ -298,7 +298,7 @@ cargo test --test live preview_panel -- --nocapture
 
 **These commands send example material to providers and can consume credits.**
 Review [tests/live.lua](tests/live.lua) and the
-[harness recipes](skills/cenacle/references/harnesses.md) first. The test
+[command recipes](skills/cenacle/references/commands.md) first. The test
 runner copies the three Lua modules from those Markdown examples beside
 the test config in a temporary directory. Install and sign in to the
 needed CLIs. The live suite uses just three model selections.
@@ -368,7 +368,7 @@ cargo test
 ```
 
 The Unix [end-to-end tests](tests/council.rs) run the binary in a temporary
-home and project with local stand-ins for the harnesses. They cover exact
+home and project with local stand-ins for the commands. They cover exact
 arguments, custom types, config merging, exclusions, parallelism, plan
 isolation, Lua limits, session continuity, signal cleanup and partial failures.
 A fifth stand-in uses a protocol defined solely in Lua. Default tests need no

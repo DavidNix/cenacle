@@ -16,11 +16,11 @@ pub fn code_after<'a>(reference: &'a str, heading: &str) -> &'a str {
 }
 
 pub fn install(dir: &Path, ids: &[&str]) {
-    let reference = include_str!("../../skills/cenacle/references/harnesses.md");
-    let modules = dir.join("harnesses");
+    let reference = include_str!("../../skills/cenacle/references/commands.md");
+    let modules = dir.join("commands");
     fs::create_dir_all(&modules).unwrap();
     for id in ids {
-        let code = code_after(reference, &format!("## harnesses/{id}.lua"));
+        let code = code_after(reference, &format!("## commands/{id}.lua"));
         fs::write(modules.join(format!("{id}.lua")), code).unwrap();
     }
 }

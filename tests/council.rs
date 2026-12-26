@@ -117,7 +117,7 @@ fn init_is_harness_neutral_and_never_overwrites_the_user_file() {
     for name in HARNESSES {
         assert!(!source.contains(name));
     }
-    assert_eq!(fs::read_dir(dir.join("harnesses")).unwrap().count(), 0);
+    assert_eq!(fs::read_dir(dir.join("commands")).unwrap().count(), 0);
     for kind in ["plan", "build", "review"] {
         rejects(
             f.council(&["--from", "outside", "--type", kind, "--dry-run"], ""),
@@ -876,7 +876,7 @@ fn exclusive_planner_can_critique_with_read_only_settings_in_isolation() {
     f.install_examples();
     f.configure(
         r#"
-        local codex = require("harnesses.codex")
+        local codex = require("commands.codex")
         return { plan = { analyst = codex { concurrency = "exclusive" } } }
     "#,
     );
@@ -1292,7 +1292,7 @@ Flag untested assumptions.]]) },
         "preserve # quotes"
     );
     rejects(
-        f.council(&["--from", "agy", "--type", "harnesses", "--dry-run"], ""),
+        f.council(&["--from", "agy", "--type", "commands", "--dry-run"], ""),
         "unknown type",
     );
     f.configure("return {review = {claude = claude{} }}");
@@ -1456,7 +1456,7 @@ fn documented_project_override_reuses_home_modules_and_can_shadow_them_locally()
     );
     assert!(preview("review")["agents"].get("agy").is_none());
 
-    let modules = f.project.join("harnesses");
+    let modules = f.project.join("commands");
     fs::create_dir(&modules).unwrap();
     fs::write(
         modules.join("codex.lua"),
@@ -1485,35 +1485,35 @@ fn module_loading_is_restricted_to_regular_lua_files_and_scoped_to_the_config() 
     use std::os::unix::fs::symlink;
     let f = Fixture::new();
     f.install_examples();
-    f.configure(r#"return {review = {one = require("harnesses.codex"){} }}"#);
+    f.configure(r#"return {review = {one = require("commands.codex"){} }}"#);
     let preview = || {
         f.council(
             &["--from", "agy", "--dry-run", "--config", "../.cenacle.lua"],
             "",
         )
     };
-    rejects(preview(), "unknown harness module");
-    let modules = f.project.join("harnesses");
-    symlink(f.home.path().join(".config/cenacle/harnesses"), &modules).unwrap();
+    rejects(preview(), "unknown command module");
+    let modules = f.project.join("commands");
+    symlink(f.home.path().join(".config/cenacle/commands"), &modules).unwrap();
     rejects(preview(), "real directory");
     fs::remove_file(&modules).unwrap();
     fs::create_dir(&modules).unwrap();
     let file = modules.join("codex.lua");
     symlink(
-        f.home.path().join(".config/cenacle/harnesses/codex.lua"),
+        f.home.path().join(".config/cenacle/commands/codex.lua"),
         &file,
     )
     .unwrap();
     rejects(preview(), "regular module");
     fs::remove_file(&file).unwrap();
     for (source, message) in [
-        ("return require('harnesses.codex')", "circular require"),
-        ("return require('../outside')", "unknown harness module"),
-        ("return require('os')", "unknown harness module"),
+        ("return require('commands.codex')", "circular require"),
+        ("return require('../outside')", "unknown command module"),
+        ("return require('os')", "unknown command module"),
         ("return os.execute('codex')", "nil value"),
         ("return load('return 1')", "nil value"),
         ("while true do end", "instruction limit"),
-        ("return function(", "harnesses.codex"),
+        ("return function(", "commands.codex"),
         ("\x1bLua", "binary chunk"),
     ] {
         fs::write(&file, source).unwrap();
@@ -1527,7 +1527,7 @@ fn module_loading_is_restricted_to_regular_lua_files_and_scoped_to_the_config() 
 #[test]
 fn input_and_output_share_closures_only_within_one_agent_turn() {
     let f = Fixture::new();
-    let modules = f.project.join("harnesses");
+    let modules = f.project.join("commands");
     fs::create_dir(&modules).unwrap();
     fs::write(
         modules.join("echo.lua"),
@@ -1546,8 +1546,8 @@ fn input_and_output_share_closures_only_within_one_agent_turn() {
     )
     .unwrap();
     f.configure(r#"
-        local helpers = require("harnesses.echo")
-        assert(helpers == require("harnesses.echo"))
+        local helpers = require("commands.echo")
+        assert(helpers == require("commands.echo"))
         local function echo(name)
           return { name = name, command = "/bin/cat", input = helpers.input, output = helpers.output }
         end
@@ -1599,7 +1599,7 @@ fn documented_factories_reject_unknown_and_mistyped_options() {
         ] {
             f.configure(&format!(
                 r#"
-                local create = require("harnesses.{id}")
+                local create = require("commands.{id}")
                 return {{ review = {{ test = create {{ {opts} }} }} }}
             "#
             ));
@@ -1647,7 +1647,7 @@ fn validate_reports_discovery_lua_and_factory_errors_as_json() {
             .ends_with(".cenacle.lua")
     );
     recipes::install(&f.project, &["codex"]);
-    f.configure(r#"return {plan = {one = require("harnesses.codex"){modle = "oops"}}}"#);
+    f.configure(r#"return {plan = {one = require("commands.codex"){modle = "oops"}}}"#);
     let error = validate();
     assert!(
         error["diagnostics"][0]["message"]

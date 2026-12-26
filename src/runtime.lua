@@ -14,7 +14,7 @@ local env = {
   string = string, table = table,
 }
 -- Factories see the user's options before they turn into command strings.
--- Their schemas belong in config, where new harnesses can supply their own.
+-- Their schemas belong in the command modules.
 function env.check_options(opts, schema)
   assert(type(opts) == "table", "expected an options table")
   for name, value in pairs(opts) do
@@ -36,7 +36,7 @@ local modules, cache, loading = data.modules, {}, {}
 function env.require(name)
   assert(type(name) == "string", "expected a module name")
   if cache[name] ~= nil then return cache[name] end
-  local source = assert(modules[name], "unknown harness module " .. name)
+  local source = assert(modules[name], "unknown command module " .. name .. " (expected commands.<name> from commands/<name>.lua)")
   assert(not loading[name], "circular require of " .. name)
   loading[name] = true
   local result = evaluate(source, name)

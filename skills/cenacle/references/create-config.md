@@ -4,17 +4,17 @@
 
 1. Inspect `~/.config/cenacle/config.lua` and the nearest `.cenacle.lua` from
    the working directory through the Git root or home directory. Check the
-   adjacent `harnesses/` directories. Preserve unrelated settings and modules.
+   adjacent `commands/` directories. Preserve unrelated settings and modules.
    If an older YAML or JSONC file exists, follow the migration steps below.
 2. Identify the calling harness, the participants the user wants for each
    task, their models, permissions and whether they need follow-up turns.
    Check installed commands with local help. Avoid paid calls during setup.
-3. Read the relevant [harness recipes](harnesses.md). For personal setup,
+3. Read the relevant [command recipes](commands.md). For personal setup,
    run `cenacle init` once. It creates `~/.config/cenacle/config.lua` and
-   `~/.config/cenacle/harnesses/` with no participants. It refuses to
+   `~/.config/cenacle/commands/` with no participants. It refuses to
    overwrite an existing config. For project-only setup, create
    `.cenacle.lua` directly in the project root and skip `init`.
-4. Copy only the chosen recipes into `harnesses/<name>.lua` beside the
+4. Copy only the chosen recipes into `commands/<name>.lua` beside the
    configuration. Adapt them to the installed versions. Fill in the task
    table, then run `cenacle validate` and preview it from the target project. Installing the skill
    leaves the user's personal config unchanged.
@@ -26,10 +26,10 @@ and entries. Set model and effort on the factory call when the user requests
 them. Leave out `build` unless the user wants a writer.
 
 ```lua
-local codex = require("harnesses.codex")
-local agy = require("harnesses.agy")
-local opencode = require("harnesses.opencode")
-local claude = require("harnesses.claude")
+local codex = require("commands.codex")
+local agy = require("commands.agy")
+local opencode = require("commands.opencode")
+local claude = require("commands.claude")
 
 local function panel(instructions)
   return {
@@ -65,15 +65,15 @@ entries survive. Use `false` to remove one. An empty table leaves inherited
 agents intact.
 
 ```lua
-local codex = require("harnesses.codex")
+local codex = require("commands.codex")
 return {
   plan = { codex = codex { model = "gpt-6-luna", effort = "low" } },
   review = { agy = false },
 }
 ```
 
-Home configs load modules from their adjacent `harnesses/`. A project config
-can use those modules or supply its own in the project's `harnesses/`.
+Home configs load modules from their adjacent `commands/`. A project config
+can use those modules or supply its own in the project's `commands/`.
 Project modules win for project entries. They cannot change the modules
 already used by home entries. With `--config FILE`, only that file and its
 adjacent modules are visible.
@@ -177,7 +177,7 @@ from the same source snapshot for each agent with hooks. Available helpers
 are `assert`, `error`, `ipairs`, `next`, `pairs`, `select`, `tonumber`,
 `tostring`, `type`, `string.{byte,char,format,len,lower,sub,upper}` and
 `table.{concat,insert,remove,unpack}`. The restricted `require` loads only
-`harnesses.<name>` from regular Lua files. No symlinks, native packages,
+`commands.<name>` from regular Lua files. No symlinks, native packages,
 arbitrary file access, shell, network or dynamic loading are available
 inside Lua. Each layer including its modules is limited to 1 MiB and 256
 modules. Each VM has 32 MiB and two million Lua instructions. Harness

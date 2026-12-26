@@ -246,7 +246,7 @@ fn check_legacy(path: &Path) -> Result<()> {
 
 pub fn init() -> Result<()> {
     let path = home_file()?;
-    let modules = path.parent().unwrap().join("harnesses");
+    let modules = path.parent().unwrap().join("commands");
     check_legacy(&path)?;
     fs::create_dir_all(path.parent().unwrap())?;
     if let Ok(meta) = modules.symlink_metadata() {
@@ -274,7 +274,7 @@ pub fn init() -> Result<()> {
 }
 
 // Bound source data before passing it to the memory-limited VM. Only ordinary
-// Lua files directly inside harnesses/ can be addressed by require.
+// Lua files directly inside commands/ can be addressed by require.
 const SOURCE_LIMIT: u64 = 1024 * 1024;
 type Modules = BTreeMap<String, String>;
 
@@ -321,10 +321,10 @@ fn load_modules(dir: &Path, modules: &mut Modules, remaining: &mut u64) -> Resul
             .and_then(|s| s.to_str())
             .context("invalid module filename")?;
         check_name(id)?;
-        let name = format!("harnesses.{id}");
+        let name = format!("commands.{id}");
         ensure!(
             modules.len() < 256 || modules.contains_key(&name),
-            "too many harness modules"
+            "too many command modules"
         );
         modules.insert(name, read_source(&path, remaining)?);
     }
@@ -459,7 +459,7 @@ impl Config {
         let context = || format!("invalid config {}", file.display());
         let mut remaining = SOURCE_LIMIT;
         let source = read_source(file, &mut remaining).with_context(context)?;
-        let dir = file.parent().unwrap_or(Path::new(".")).join("harnesses");
+        let dir = file.parent().unwrap_or(Path::new(".")).join("commands");
         load_modules(&dir, modules, &mut remaining).with_context(context)?;
         ensure!(
             source.len() + modules.values().map(String::len).sum::<usize>()

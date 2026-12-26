@@ -15,9 +15,9 @@ from a trusted Cenacle checkout is `cargo install --locked --path .`.
 1. **Before running `cenacle init`**, read [Create a configuration](references/create-config.md).
    Check existing personal and project files, the intended participants,
    models and permissions. Preserve settings unrelated to the request.
-2. Read the relevant [harness recipes](references/harnesses.md). For new
+2. Read the relevant [command recipes](references/commands.md). For new
    personal defaults, run `cenacle init`. It creates an empty
-   `~/.config/cenacle/config.lua` and `harnesses/` beside it. For project-only
+   `~/.config/cenacle/config.lua` and `commands/` beside it. For project-only
    setup, create `.cenacle.lua` directly in the project root.
 3. Write only the chosen modules and entries. Follow the guide to configure
    both launch and resume commands, input/output functions and exclusions.
