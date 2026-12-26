@@ -1782,3 +1782,106 @@ fn validate_exercises_input_and_sample_streams_with_the_real_session_decoder() {
     assert_eq!(result["valid"], true);
     f.no_calls();
 }
+
+#[test]
+fn two_models_on_one_cli_remain_independent_by_name_across_turns() {
+    let f = Fixture::new();
+    recipes::install(&f.project, &["opencode"]);
+    f.configure(
+        r#"
+        local opencode = require("commands.opencode")
+        local deepseek = opencode { name = "deepseek", model = "provider/deepseek" }
+        local other = opencode { name = "local_model", model = "local/local-model" }
+        return { plan = { deepseek, other }, review = { other, deepseek } }
+    "#,
+    );
+    // One executable, separate native conversations. Refuse a swapped ID.
+    fs::write(
+        f.home.path().join("bin/opencode"),
+        r#"#!/bin/sh
+set -eu
+model="" session=""
+while test "$#" -gt 0; do
+    case "$1" in
+        --model) shift; model=$1 ;;
+        --session) shift; session=$1 ;;
+    esac
+    shift
+done
+case "$model" in
+    provider/deepseek) id=remote-10 ;;
+    local/local-model) id=local-20 ;;
+    *) exit 3 ;;
+esac
+if test -n "$session"; then
+    test "$session" = "$id" && test -f "$HOME/$id" || exit 4
+    turn=continued
+else
+    turn=new
+fi
+/bin/cat > "$HOME/$id"
+printf '{"type":"text","sessionID":"%s","part":{"text":"%s %s"}}\n' "$id" "$turn" "$model"
+"#,
+    )
+    .unwrap();
+
+    let preview = report(
+        f.command()
+            .env("CENACLE_FROM", "deepseek")
+            .args(["council", "--dry-run"])
+            .output()
+            .unwrap(),
+        0,
+    );
+    assert_eq!(preview["agents"].as_object().unwrap().len(), 1);
+    assert_eq!(preview["agents"]["local_model"]["argv"][0], "opencode");
+    assert_eq!(preview["excluded_agents"], json!(["deepseek"]));
+
+    for extra in [["--agent", "deepseek"], ["--resume", "deepseek=remote-10"]] {
+        rejects(
+            f.council(&["--from", "deepseek", extra[0], extra[1]], "skip"),
+            "no eligible",
+        );
+    }
+    assert!(!f.home.path().join("remote-10").exists());
+    let first = report(f.council(&["--from", "deepseek"], "read this"), 0);
+    assert_eq!(
+        first["agents"],
+        json!({
+            "local_model": {"status": "ok", "session_id": "local-20", "answer": "new local/local-model"}
+        })
+    );
+    assert!(!f.home.path().join("remote-10").exists());
+
+    // A program's basename has no effect unless it is also an agent's name.
+    let plan = ["--from", "opencode", "--type", "plan"];
+    let initial = report(f.council(&plan, "draft"), 0);
+    let agents = &initial["agents"];
+    assert_eq!(agents["deepseek"]["session_id"], "remote-10");
+    assert_eq!(agents["local_model"]["session_id"], "local-20");
+    let resume = [
+        "--resume",
+        "local_model=local-20",
+        "--resume",
+        "deepseek=remote-10",
+    ];
+    rejects(
+        f.council(
+            &[&plan[..], &["--from", "deepseek"], &resume].concat(),
+            "skip",
+        ),
+        "no eligible",
+    );
+    for id in ["remote-10", "local-20"] {
+        assert_eq!(fs::read_to_string(f.home.path().join(id)).unwrap(), "draft");
+    }
+    let next = report(f.council(&[&plan[..], &resume].concat(), "revisit"), 0);
+    assert_eq!(
+        next["agents"]["local_model"]["answer"],
+        "continued local/local-model"
+    );
+    assert_eq!(
+        next["agents"]["deepseek"]["answer"],
+        "continued provider/deepseek"
+    );
+}
