@@ -5,72 +5,87 @@
 1. Inspect `~/.config/cenacle/config.lua` and the nearest `.cenacle.lua` from
    the working directory through the Git root or home directory. Check the
    adjacent `commands/` directories. Preserve unrelated settings and modules.
-   If an older YAML or JSONC file exists, follow the migration steps below.
-2. Identify the calling harness, the participants the user wants for each
-   task, their models, permissions and whether they need follow-up turns.
-   Check installed commands with local help. Avoid paid calls during setup.
-3. Read the relevant [command recipes](commands.md). For personal setup,
-   run `cenacle init` once. It creates `~/.config/cenacle/config.lua` and
-   `~/.config/cenacle/commands/` with no participants. It refuses to
-   overwrite an existing config. For project-only setup, create
-   `.cenacle.lua` directly in the project root and skip `init`.
-4. Copy only the chosen recipes into `commands/<name>.lua` beside the
-   configuration. Adapt them to the installed versions. Fill in the task
-   table, then run `cenacle validate` and preview it from the target project. Installing the skill
-   leaves the user's personal config unchanged.
+   For existing installations, see [migration](#migration).
+2. Identify the calling agent and the agents the user wants for each task.
+   Choose stable names, models and permissions. Determine which tasks need
+   follow-up turns. Check installed commands with local help. Avoid paid
+   calls during setup.
+3. For new personal defaults, run `cenacle init` once. It creates
+   `~/.config/cenacle/config.lua` and `~/.config/cenacle/commands/` with no
+   participants. It refuses to overwrite an existing config. For project-only
+   setup, create `.cenacle.lua` directly in the project root and skip `init`.
+4. Define complete commands inline or copy the chosen [command recipes](commands.md)
+   into `commands/<cli>.lua` beside the config. Adapt the flags to installed
+   versions. Put the task lists in the config, then run `cenacle validate` and
+   preview the selections. Installing the skill leaves personal settings alone.
 
 ## Example config.lua
 
-This example assumes all four modules are installed. Remove unused imports
-and entries. Set model and effort on the factory call when the user requests
-them. Leave out `build` unless the user wants a writer.
+Use one array per task. Each element is an agent with a name and a complete
+invocation. This example uses three command modules. Replace the illustrative
+model IDs with available ones and omit any unrequested tasks or agents.
 
 ```lua
+local opencode = require("commands.opencode")
 local codex = require("commands.codex")
 local agy = require("commands.agy")
-local opencode = require("commands.opencode")
-local claude = require("commands.claude")
 
-local function panel(instructions)
-  return {
-    codex = codex { instructions = instructions },
-    agy = agy { instructions = instructions },
-    opencode = opencode { instructions = instructions },
-    claude = claude { instructions = instructions },
-  }
-end
+local deepseek = opencode { name = "deepseek", model = "provider/deepseek" }
+local helium = agy { name = "helium", model = "gemini-helium-low" }
+local luna = codex { name = "luna", model = "gpt-6-luna" }
 
 return {
-  plan = panel("You are an independent planner. Do not edit files. Propose steps, risks and verification checks."),
-  review = panel("Review the code or diff for bugs, regressions and missing tests. Do not edit files."),
+  plan = { deepseek, helium, luna },
+  review = { deepseek, helium, luna },
   build = {
-    codex = codex { sandbox = "workspace-write" },
-    opencode = opencode { agent = "build" },
+    codex {
+      name = "luna", model = "gpt-6-luna",
+      sandbox = "workspace-write", concurrency = "exclusive",
+    },
+    opencode {
+      name = "deepseek", model = "provider/deepseek",
+      agent = "build", concurrency = "exclusive",
+    },
   },
 }
 ```
 
-Every top-level key names a task type. Agents can be keyed by name or
-listed in a dense array. In arrays, `name` defaults to the harness ID.
-Use distinct names for variants. Names accept ASCII letters, digits,
-underscores, dots and hyphens with no leading hyphen. Inline entries work
-without any modules, for example
-`return { research = { analyst = { command = "my-agent --read-only" } } }`.
+An agent can have different commands for each task. Here `luna` can write
+only for `build`. The `agent = "build"` option sets OpenCode's native mode.
+Cenacle identifies that builder as `deepseek`. With `--from helium` both
+builders are eligible, so explicitly choose one with `--agent luna` or
+`--agent deepseek`. With `--from deepseek` only `luna` remains.
+
+Use the same name across tasks for the same agent. Give different models
+on the same CLI distinct names. `--from` matches names exactly, even when
+`--agent` or `--resume` is present. It never compares executable filenames,
+module names or model IDs. List every agent you need to exclude.
+
+Every top-level key is a task type. For a custom task with no modules,
+use `return { research = { { name = "analyst", command = "my-agent --read-only" } } }`.
+Keep each array dense and each name unique within its task. Names accept
+ASCII letters, digits, underscores, dots and hyphens with no leading hyphen.
 
 ## Project overrides
 
-Cenacle merges by task type and agent name. A new entry replaces the entire
-inherited entry, including hooks, permissions and resume settings. Omitted
-entries survive. Use `false` to remove one. An empty table leaves inherited
-agents intact.
+Cenacle merges by task type and agent name, regardless of array position.
+A project entry replaces the entire inherited entry, including hooks,
+permissions and resume settings. Omitting an agent preserves it. An empty
+table also preserves inherited agents. In `.cenacle.lua` the following
+changes only Luna's planning command and removes Helium from code review.
 
 ```lua
 local codex = require("commands.codex")
 return {
-  plan = { codex = codex { model = "gpt-6-luna", effort = "low" } },
-  review = { agy = false },
+  plan = { codex { name = "luna", model = "gpt-6-luna", effort = "low" } },
+  review = { helium = false },
 }
 ```
+
+For removals, use a keyed table with `false`. Keyed entries such as
+`review = { luna = codex { model = "gpt-6-luna" }, helium = false }` also
+work. The key supplies the name. Omit `name` in that form. Use a single format per task in
+each file. Mixing array entries with keyed entries causes an error.
 
 Home configs load modules from their adjacent `commands/`. A project config
 can use those modules or supply its own in the project's `commands/`.
@@ -80,13 +95,12 @@ adjacent modules are visible.
 
 ## Entry fields
 
-- `command` is the only required field. Supply the executable and all flags.
-  Cenacle splits POSIX-quoted words and launches argv directly. Pipes,
-  redirections and environment variables are literal arguments. Keep
-  credentials out of commands and hooks.
-- `harness` defaults to the executable filename. For a wrapper, set it to
-  the underlying harness ID. `--from` excludes both the declared ID and
-  executable names across the entry's commands, even with `--agent`.
+- `name` identifies the agent for selection, exclusion, session lookup and
+  results. It is required in arrays, including for a task with one agent.
+- `command` is the complete executable and all flags. Cenacle splits
+  POSIX-quoted words and launches argv directly. Pipes, redirections and
+  environment variables are literal arguments. Keep credentials out of
+  commands and hooks.
 - `instructions` optionally prefixes the brief. Keep planning and review
   read-only. Use native headless plan mode when available.
 - `concurrency` defaults to `"parallel"`. Set `concurrency = "exclusive"` on
@@ -94,7 +108,7 @@ adjacent modules are visible.
   read-only tool with a shared resource. If multiple agents remain after
   filtering and any is exclusive, Cenacle rejects the entire request.
   Use `--agent NAME` or one `--resume NAME=ID`. Separate CLI invocations
-  are independent. Concurrency never changes harness permissions.
+  are independent. Concurrency never changes command permissions.
   Replace legacy `writes = true` with `concurrency = "exclusive"` and
   remove `writes = false`.
 - `resume` is a complete command with exactly one standalone `{session_id}`
@@ -116,7 +130,7 @@ one turn. Other agents have independent VMs.
 | `input(prompt)` | Full prompt including instructions | A string verbatim or a table sent as one JSON line |
 | `output(event)` | Each decoded JSON value in stdout order | `nil` to ignore, or a table with fields below |
 
-- Return `session_id` whenever the harness supplies it. It must stay consistent
+- Return `session_id` whenever the CLI supplies it. It must stay consistent
   across events and match the requested ID on resume. Use 1–256 ASCII letters,
   digits, underscores, dots or hyphens with no leading hyphen.
 - Return `answer` for the final message. Cenacle keeps the last answer string.
@@ -133,15 +147,16 @@ one turn. Other agents have independent VMs.
 Run `cenacle validate` for the merged configuration or `cenacle validate
 --config FILE` for a standalone file. No `--from` or task selection is
 required. Read `diagnostics` on stdout. Each issue has a severity, code and
-message, with file, type, agent and field where available. Exit 1 means
-errors. Exit 0 can include warnings. Fix Lua evaluation errors first, then
-rerun to see any issues in the resulting entries.
+message, with file, type, agent, one-based array `index` and field where
+available. Exit 1 means errors. Exit 0 can include warnings. Fix Lua
+evaluation errors first, then rerun to see issues in the resulting entries.
 
 - The command checks the configured executables for launch, resume and
   plan review without running them. Use absolute paths or executables on
   PATH for critiques because they run in a temporary directory.
-- For a new factory, call `check_options(opts, { model = "string" })` with
-  the full set of accepted keys and Lua types. It rejects unknown options
+- For a new factory, call
+  `check_options(opts, { name = "string", model = "string" })` with the full
+  set of accepted keys and Lua types. It rejects unknown options
   and wrong types. Custom factories must opt in. Check allowed values
   with assertions in the factory.
 - The validator passes `"Cenacle validation"` to each input function.
@@ -153,7 +168,8 @@ rerun to see any issues in the resulting entries.
 ```lua
 return {
   research = {
-    helper = {
+    {
+      name = "helper",
       command = "my-agent start --json",
       resume = "my-agent continue --json {session_id}",
       output = function(event)
@@ -167,7 +183,7 @@ return {
 ```
 
 Read `unchecked` for what still needs verification. Check the installed
-harness help and model list for supported flags and model IDs. Offline
+CLI help and model list for supported flags and model IDs. Offline
 validation cannot confirm provider access or predict live output.
 
 ## Runtime and verification
@@ -180,31 +196,48 @@ are `assert`, `error`, `ipairs`, `next`, `pairs`, `select`, `tonumber`,
 `commands.<name>` from regular Lua files. No symlinks, native packages,
 arbitrary file access, shell, network or dynamic loading are available
 inside Lua. Each layer including its modules is limited to 1 MiB and 256
-modules. Each VM has 32 MiB and two million Lua instructions. Harness
+modules. Each VM has 32 MiB and two million Lua instructions. Agent
 processes have no execution deadline.
 
 Preview each configured task and continuation with the actual caller.
 
 ```sh
-cenacle council --from codex --type plan --dry-run
-cenacle council --from codex --type plan --resume claude=example-id --dry-run
-cenacle council --from codex --review-plan --dry-run
-cenacle council --from codex --type review --dry-run
-cenacle council --from codex --type build --agent opencode --dry-run
+cenacle council --from helium --type plan --dry-run
+cenacle council --from helium --type plan --resume deepseek=example-id --dry-run
+cenacle council --from helium --review-plan --dry-run
+cenacle council --from helium --type review --dry-run
+cenacle council --from helium --type build --agent luna --dry-run
 ```
 
 Check the recipients, argv, instructions, scratch files, hook flags and
 concurrency. Inspect the functions in the config or module source.
 Preview evaluates the roster without invoking the configured hooks or
-launching a harness. The selected commands can run arbitrary programs on
+launching a process. The selected commands can run arbitrary programs on
 a real call. Check new protocols against a local stand-in first.
 
-## Migrating YAML or JSONC
+## Migration
+
+### Earlier Lua configs
+
+Move reusable modules from `harnesses/` to `commands/` beside each config.
+Change imports to `require("commands.<cli>")`. In each factory, accept
+`name = "string"` in `check_options` and return `name = opts.name` alongside
+the command. Preserve custom flags and hooks. Give each array entry a name
+and remove any `harness` field. Keyed entries can keep their existing keys.
+
+Review `--from`, `CENACLE_FROM`, `--agent` and `--resume` in scripts. Replace
+old executable-based exclusions with the exact agent names. JSON consumers
+should read `excluded_agents` in place of `excluded_harnesses` and use each
+key under `agents` as the identity. The per-result `harness` field is gone.
+Validate and preview from each project before dispatching.
+
+### Migrating YAML or JSONC
 
 Keep the originals as backups. Create the corresponding Lua file manually
 before previewing. Replace anchors with local functions or modules, move
 hook bodies into `function(prompt)` and `function(event)`, and replace
-agent removals with `false`. Preserve every model, flag and wrapper ID.
-Use `build` for implementation. Check the home roster and every project
-override. If a legacy file is present without its Lua replacement, automatic
-discovery stops and identifies the file to migrate.
+agent removals with `false`. Preserve models, flags and wrapper
+commands. Assign stable agent names. Use `build` for implementation.
+Check the home roster and every project override. If a legacy file is
+present without its Lua replacement, automatic discovery stops and identifies
+the file to migrate.

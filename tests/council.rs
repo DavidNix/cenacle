@@ -48,13 +48,23 @@ impl Fixture {
         assert!(result.status.success(), "{result:?}");
     }
 
-    fn install_examples(&self) {
+    fn install_config(&self, commands: &[&str], config: &str) {
         self.init();
         let dir = self.home.path().join(".config/cenacle");
-        recipes::install(&dir, &COMMANDS);
-        let reference = include_str!("../skills/cenacle/references/create-config.md");
-        let roster = recipes::code_after(reference, "## Example config.lua");
-        fs::write(dir.join("config.lua"), roster).unwrap();
+        recipes::install(&dir, commands);
+        fs::write(dir.join("config.lua"), config).unwrap();
+    }
+
+    fn install_panel(&self) {
+        self.install_config(&COMMANDS, include_str!("fixtures/roster.lua"));
+    }
+
+    fn install_documented(&self) {
+        let guide = include_str!("../skills/cenacle/references/create-config.md");
+        self.install_config(
+            &["codex", "agy", "opencode"],
+            recipes::code_after(guide, "## Example config.lua"),
+        );
     }
 
     fn configure(&self, config: &str) {
@@ -137,7 +147,7 @@ fn multiple_callers_exclude_every_matching_agent_and_preserve_the_brief() {
         &["--from", "claude", "--from", "codex,claude", "Review this"],
     ] {
         let f = Fixture::new();
-        f.install_examples();
+        f.install_panel();
         f.configure(r#"return { review = { other = { command = "codex exec --model other" } } }"#);
         let result = report(f.council(args, ""), 0);
         assert_eq!(result["from"], "claude");
@@ -159,7 +169,7 @@ fn multiple_callers_exclude_every_matching_agent_and_preserve_the_brief() {
 #[test]
 fn multi_agent_environment_and_explicit_override_work_in_preview() {
     let f = Fixture::new();
-    f.install_examples();
+    f.install_panel();
     let mut cmd = f.command();
     cmd.env("CENACLE_FROM", "codex,claude,agy")
         .args(["council", "--dry-run"]);
@@ -175,7 +185,7 @@ fn multi_agent_environment_and_explicit_override_work_in_preview() {
 #[test]
 fn multiple_exclusions_fail_safely_for_invalid_and_empty_panels() {
     let f = Fixture::new();
-    f.install_examples();
+    f.install_panel();
     rejects(
         f.council(&["--from", "codex,bad id", "Review"], ""),
         "invalid value",
@@ -198,7 +208,7 @@ fn multiple_exclusions_fail_safely_for_invalid_and_empty_panels() {
 fn each_caller_gets_three_independent_code_reviews_with_the_same_multiline_diff() {
     for caller in COMMANDS {
         let f = Fixture::new();
-        f.install_examples();
+        f.install_panel();
         let brief = "Adversarial review\n+ try 'quotes' $(touch injected) 💡\n";
         let result = report(f.council(&["--from", caller, "-"], brief), 0);
         assert_eq!(result["task"], "review_code");
@@ -259,7 +269,7 @@ fn each_caller_gets_three_independent_code_reviews_with_the_same_multiline_diff(
 #[test]
 fn project_override_replaces_by_name_removes_and_adds_without_losing_other_agents() {
     let f = Fixture::new();
-    f.install_examples();
+    f.install_panel();
     f.configure(
         r#"return {
     review = {
@@ -297,7 +307,7 @@ fn project_override_replaces_by_name_removes_and_adds_without_losing_other_agent
 #[test]
 fn preview_uses_environment_and_nearest_config_without_launching_anything() {
     let f = Fixture::new();
-    f.install_examples();
+    f.install_panel();
     f.configure("invalid parent config");
     fs::write(
         f.project.join("src/.cenacle.lua"),
@@ -321,7 +331,7 @@ fn preview_uses_environment_and_nearest_config_without_launching_anything() {
 #[test]
 fn git_boundary_blocks_parent_project_config() {
     let f = Fixture::new();
-    f.install_examples();
+    f.install_panel();
     fs::write(f.project.join(".git"), "gitdir: elsewhere").unwrap();
     fs::write(f.home.path().join(".cenacle.lua"), "invalid").unwrap();
     report(f.council(&["--from", "agy", "--dry-run"], ""), 0);
@@ -331,7 +341,7 @@ fn git_boundary_blocks_parent_project_config() {
 #[test]
 fn rejects_malformed_caller_empty_brief_wrong_role_recursion_and_self_selection() {
     let f = Fixture::new();
-    f.install_examples();
+    f.install_panel();
     rejects(f.council(&[], ""), "--from");
     rejects(
         f.council(&["--from", "invalid/caller"], ""),
@@ -358,7 +368,7 @@ fn rejects_malformed_caller_empty_brief_wrong_role_recursion_and_self_selection(
 #[test]
 fn invalid_overrides_stop_before_any_process_starts() {
     let f = Fixture::new();
-    f.install_examples();
+    f.install_panel();
     for bad in [
         "--[[ unclosed",
         r#"return { invalid = 1 }"#,
@@ -384,7 +394,7 @@ fn invalid_overrides_stop_before_any_process_starts() {
 #[test]
 fn plan_review_reuses_planners_and_keeps_relative_writes_out_of_the_project() {
     let f = Fixture::new();
-    f.install_examples();
+    f.install_panel();
     let plan = f.project.join("src/PLAN.md");
     let original = "1. Delete the old schema.\n2. Verify data migration.\n";
     fs::write(&plan, original).unwrap();
@@ -470,7 +480,7 @@ fn plan_review_reuses_planners_and_keeps_relative_writes_out_of_the_project() {
 #[test]
 fn preview_and_validation_never_fall_back_to_code_review_or_implementation() {
     let f = Fixture::new();
-    f.install_examples();
+    f.install_panel();
     let preview = report(
         f.council(
             &["--from", "codex,claude", "--review-plan", "--dry-run"],
@@ -515,7 +525,7 @@ fn preview_and_validation_never_fall_back_to_code_review_or_implementation() {
 #[test]
 fn example_planners_use_native_plan_modes_or_read_only_fallback() {
     let f = Fixture::new();
-    f.install_examples();
+    f.install_panel();
     for (id, flag, mode) in [
         ("agy", "--mode", "plan"),
         ("claude", "--permission-mode", "plan"),
@@ -576,7 +586,7 @@ fn planners_start_together_and_take_one_argument_briefs() {
 #[test]
 fn implementers_require_a_single_target_and_get_native_edit_modes() {
     let f = Fixture::new();
-    f.install_examples();
+    f.install_panel();
     rejects(
         f.council(&["--from", "agy", "--role", "implementer", "work"], ""),
         "multiple agents",
@@ -776,7 +786,7 @@ fn wrappers_and_executable_names_do_not_affect_selection() {
 #[test]
 fn merge_is_scoped_to_the_type_and_replaces_whole_invocations() {
     let f = Fixture::new();
-    f.install_examples();
+    f.install_panel();
     f.configure(r#"return {
     plan = { { name = "claude", command = "claude -p --permission-mode plan --model 'team model'" } },
     review = { claude = false, external = { command = "claude --print" } },
@@ -881,7 +891,7 @@ fn exclusive_agent_must_run_alone_after_selection_in_any_task_type() {
 #[test]
 fn exclusive_planner_can_critique_with_read_only_settings_in_isolation() {
     let f = Fixture::new();
-    f.install_examples();
+    f.install_panel();
     f.configure(
         r#"
         local codex = require("commands.codex")
@@ -1165,7 +1175,7 @@ fn invalid_continuations_never_start_a_fresh_session_or_partial_panel() {
 #[test]
 fn every_example_planner_reports_its_id_and_resumes_only_when_named() {
     let f = Fixture::new();
-    f.install_examples();
+    f.install_panel();
     for caller in ["codex", "claude"] {
         let base = ["--from", caller, "--type", "plan"];
         let first = report(f.council(&base, "Plan the rollout."), 0);
@@ -1215,7 +1225,7 @@ fn every_example_planner_reports_its_id_and_resumes_only_when_named() {
 #[test]
 fn build_uses_both_overridden_commands_and_inherits_the_output_hook() {
     let f = Fixture::new();
-    f.install_examples();
+    f.install_panel();
     let base = ["--from", "claude", "--type", "build"];
     let first = report(
         f.council(
@@ -1263,7 +1273,7 @@ fn build_uses_both_overridden_commands_and_inherits_the_output_hook() {
 #[test]
 fn lua_factories_are_local_and_project_overrides_replace_whole_entries() {
     let f = Fixture::new();
-    f.install_examples();
+    f.install_panel();
     f.configure(
         r#"
 local function custom(text)
@@ -1409,7 +1419,7 @@ return {review = {
 #[test]
 fn no_resume_or_session_leak_from_an_isolated_plan_review() {
     let f = Fixture::new();
-    f.install_examples();
+    f.install_panel();
     let preview = report(
         f.council(&["--from", "codex", "--review-plan", "--dry-run"], ""),
         0,
@@ -1427,7 +1437,7 @@ fn no_resume_or_session_leak_from_an_isolated_plan_review() {
 #[test]
 fn explicit_config_bypasses_both_rosters_and_never_falls_back() {
     let f = Fixture::new();
-    f.install_examples();
+    f.install_panel();
     f.configure("invalid project [");
     fs::write(
         f.project.join("isolated.lua"),
@@ -1443,31 +1453,76 @@ fn explicit_config_bypasses_both_rosters_and_never_falls_back() {
 }
 
 #[test]
+fn documented_config_selects_one_of_two_builders_after_exclusions() {
+    let f = Fixture::new();
+    f.install_documented();
+    let validation = report(f.command().arg("validate").output().unwrap(), 0);
+    assert_eq!(validation["diagnostics"], json!([]));
+    assert_eq!(
+        validation["types"],
+        json!({
+            "plan": ["deepseek", "helium", "luna"],
+            "review": ["deepseek", "helium", "luna"],
+            "build": ["deepseek", "luna"],
+        })
+    );
+    let preview = |from, extra: &[&str]| {
+        f.council(
+            &[&["--from", from, "--type", "build", "--dry-run"][..], extra].concat(),
+            "",
+        )
+    };
+    rejects(preview("helium", &[]), "choose one with --agent");
+    rejects(preview("luna", &["--agent", "luna"]), "no eligible");
+    let explicit = report(preview("helium", &["--agent", "luna"]), 0);
+    let filtered = report(preview("deepseek", &[]), 0);
+    assert_eq!(explicit["agents"], filtered["agents"]);
+    let luna = &filtered["agents"]["luna"];
+    assert_eq!(luna["concurrency"], "exclusive");
+    assert!(
+        luna["command"]
+            .as_str()
+            .unwrap()
+            .contains("--sandbox workspace-write")
+    );
+    let other = report(preview("luna", &[]), 0);
+    let deepseek = &other["agents"]["deepseek"];
+    assert_eq!(deepseek["concurrency"], "exclusive");
+    assert!(
+        deepseek["command"]
+            .as_str()
+            .unwrap()
+            .starts_with("opencode run --agent build ")
+    );
+    f.no_calls();
+}
+
+#[test]
 fn documented_project_override_reuses_home_modules_and_can_shadow_them_locally() {
     let f = Fixture::new();
-    f.install_examples();
+    f.install_documented();
     let guide = include_str!("../skills/cenacle/references/create-config.md");
     f.configure(recipes::code_after(guide, "## Project overrides"));
     let preview = |kind| {
         report(
-            f.council(&["--from", "claude", "--type", kind, "--dry-run"], ""),
+            f.council(&["--from", "parent", "--type", kind, "--dry-run"], ""),
             0,
         )
     };
     let plan = preview("plan");
     assert!(
-        plan["agents"]["codex"]["command"]
+        plan["agents"]["luna"]["command"]
             .as_str()
             .unwrap()
             .contains("--model gpt-6-luna --effort low")
     );
     assert!(
-        plan["agents"]["codex"]["resume"]
+        plan["agents"]["luna"]["resume"]
             .as_str()
             .unwrap()
             .contains("--model gpt-6-luna --effort low")
     );
-    assert!(preview("review")["agents"].get("agy").is_none());
+    assert!(preview("review")["agents"].get("helium").is_none());
 
     let modules = f.project.join("commands");
     fs::create_dir(&modules).unwrap();
@@ -1475,17 +1530,17 @@ fn documented_project_override_reuses_home_modules_and_can_shadow_them_locally()
         modules.join("codex.lua"),
         r#"
         return function(opts)
-          return {command = string.format("codex project --model %s", opts.model)}
+          return {name = opts.name, command = string.format("codex project --model %s", opts.model)}
         end
     "#,
     )
     .unwrap();
     assert_eq!(
-        preview("plan")["agents"]["codex"]["command"],
+        preview("plan")["agents"]["luna"]["command"],
         "codex project --model gpt-6-luna"
     );
     assert!(
-        preview("review")["agents"]["codex"]["command"]
+        preview("review")["agents"]["luna"]["command"]
             .as_str()
             .unwrap()
             .starts_with("codex exec ")
@@ -1497,7 +1552,7 @@ fn documented_project_override_reuses_home_modules_and_can_shadow_them_locally()
 fn module_loading_is_restricted_to_regular_lua_files_and_scoped_to_the_config() {
     use std::os::unix::fs::symlink;
     let f = Fixture::new();
-    f.install_examples();
+    f.install_panel();
     f.configure(r#"return {review = {one = require("commands.codex"){} }}"#);
     let preview = || {
         f.council(
@@ -1603,7 +1658,7 @@ fn legacy_configs_require_explicit_migration_before_dispatch() {
 #[test]
 fn documented_factories_reject_unknown_and_mistyped_options() {
     let f = Fixture::new();
-    f.install_examples();
+    f.install_panel();
     for id in COMMANDS {
         for (opts, expected) in [
             (r#"modle = "small""#, "unknown option modle"),
@@ -1626,7 +1681,7 @@ fn documented_factories_reject_unknown_and_mistyped_options() {
 #[test]
 fn validate_checks_documented_modules_across_all_types_without_launching_agents() {
     let f = Fixture::new();
-    f.install_examples();
+    f.install_panel();
     let result = report(f.command().arg("validate").output().unwrap(), 0);
     assert_eq!(result["valid"], true);
     assert_eq!(result["diagnostics"], json!([]));

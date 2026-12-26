@@ -7,6 +7,7 @@ default. Use trusted model identifiers and verify flags with the installed
 CLI. Check both the initial and resumed argv after any change. In a task
 array, pass `name` to each factory. The factory returns the name with the
 command and hooks so the same module can supply multiple agents.
+
 Each factory accepts `concurrency = "exclusive"` or `"parallel"`. The
 Codex workspace-write and OpenCode build examples default to exclusive.
 The other examples default to parallel. Each factory calls
@@ -138,6 +139,8 @@ end
 
 Use an [OpenCode](https://opencode.ai/docs/cli/) version with standalone mode
 and policy support. The temporary policy denies tool use during plan critiques.
+The `agent` option below the task level selects OpenCode's native `plan` or
+`build` mode. Use `name` to identify the agent in Cenacle.
 
 ## commands/claude.lua
 
