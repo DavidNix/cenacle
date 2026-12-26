@@ -10,7 +10,8 @@ use std::time::Instant;
 use serde_json::Value;
 use tempfile::TempDir;
 
-pub const PANEL: [&str; 3] = ["agy", "codex", "opencode"];
+pub const PANEL: [&str; 3] = ["helium", "luna", "nixlab"];
+const COMMANDS: [&str; 3] = ["agy", "codex", "opencode"];
 const DRIVER: &str = "inventory-test";
 const SOURCE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/inventory");
 #[path = "recipes.rs"]
@@ -54,7 +55,7 @@ fn stand_ins(root: &Path, node: &Path) -> PathBuf {
     let bin = root.join("bin");
     fs::create_dir(&bin).unwrap();
     symlink(node, bin.join("node")).unwrap();
-    for name in PANEL {
+    for name in COMMANDS {
         let file = bin.join(name);
         fs::write(&file, include_str!("../fixtures/inventory/agent.cjs")).unwrap();
         fs::set_permissions(file, fs::Permissions::from_mode(0o755)).unwrap();
@@ -73,7 +74,7 @@ pub struct Inventory {
 impl Inventory {
     pub fn new(live: bool) -> Self {
         let root = tempfile::tempdir().unwrap();
-        recipes::install(root.path(), &PANEL);
+        recipes::install(root.path(), &COMMANDS);
         fs::write(root.path().join("live.lua"), include_str!("../live.lua")).unwrap();
         let repo = root.path().join("inventory");
         fs::create_dir(&repo).unwrap();
@@ -227,7 +228,7 @@ impl Inventory {
             &["--type", "build"],
         ] {
             let expected = if args.contains(&"build") {
-                &["codex"][..]
+                &["luna"][..]
             } else {
                 &PANEL
             };
@@ -240,19 +241,19 @@ impl Inventory {
     }
 
     pub fn excluded(&self) {
-        let args = ["--type", "plan", "--agent", "agy", "--dry-run"];
-        let out = self.invoke("inventory-test,agy,codex", &args, "");
+        let args = ["--type", "plan", "--agent", "helium", "--dry-run"];
+        let out = self.invoke("inventory-test,helium,luna", &args, "");
         assert!(!out.status.success());
         assert!(String::from_utf8_lossy(&out.stderr).contains("no eligible"));
         let out = self.invoke(
-            "inventory-test,agy,codex",
+            "inventory-test,helium,luna",
             &["--type", "plan", "--dry-run"],
             "",
         );
         assert!(out.status.success(), "{out:?}");
         let report: Value = serde_json::from_slice(&out.stdout).unwrap();
         assert_eq!(report["agents"].as_object().unwrap().len(), 1);
-        assert_eq!(report["agents"]["opencode"]["status"], "selected");
+        assert_eq!(report["agents"]["nixlab"]["status"], "selected");
     }
 
     fn run(&self, args: &[&str], expected: &[&str], prompt: &str) -> Value {
@@ -278,23 +279,21 @@ impl Inventory {
             let reply = &agents[*name];
             assert_eq!(reply["status"], "selected");
             let argv = reply["argv"].as_array().unwrap();
-            let model = match *name {
-                "agy" => "gemini-helium-low",
-                "codex" => "gpt-6-luna",
-                "opencode" => "nixlab-large/nixlab/large1#low",
+            let (program, model) = match *name {
+                "helium" => ("agy", "gemini-helium-low"),
+                "luna" => ("codex", "gpt-6-luna"),
+                "nixlab" => ("opencode", "nixlab-large/nixlab/large1#low"),
                 _ => panic!("unexpected recipient"),
             };
-            assert_eq!(argv[0], *name);
+            assert_eq!(argv[0], program);
             assert!(argv.windows(2).any(|a| a[0] == "--model" && a[1] == model));
-            if *name == "codex" {
-                assert!(argv.windows(2).any(|a| a[0] == "--effort" && a[1] == "low"));
-            }
             let building = args.contains(&"build");
             assert_eq!(
                 reply["concurrency"],
                 if building { "exclusive" } else { "parallel" }
             );
-            if *name == "codex" {
+            if program == "codex" {
+                assert!(argv.windows(2).any(|a| a[0] == "--effort" && a[1] == "low"));
                 let sandbox = if building {
                     "workspace-write"
                 } else {

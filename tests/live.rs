@@ -107,7 +107,7 @@ fn build_fix(live: bool) {
     let brief = "Fix only src/inventory.js so negative reservation quantities are rejected \
         before stock changes. Preserve valid holds and all existing tests. Do not delegate, \
         commit, install dependencies or edit anything else.";
-    repo.call(&["--type", "build", "--agent", "codex"], &["codex"], brief);
+    repo.call(&["--type", "build", "--agent", "luna"], &["luna"], brief);
     assert_eq!(repo.status(), " M src/inventory.js\n");
     repo.public_tests();
     repo.regressions(false);
