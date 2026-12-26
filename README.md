@@ -37,6 +37,18 @@ for planning, review, and implementation.
 
 See the [user guide](GUIDE.md) for other setups, CLI usage, and examples.
 
+## Design
+
+Cenacle embeds Lua so you can teach it a new CLI without rebuilding the
+binary. In [`config.lua`](skills/cenacle/references/config.md), you choose
+which agents handle each task. Reusable Lua modules define how to start an
+agent, format its input, read its replies, and resume a session.
+
+For example, if a CLI streams JSON, a Lua function can pick the session ID
+out of the first event and the answer out of the last. Rust validates the
+configuration, runs the processes, and cleans them up. Your agent decides
+what to do with the answers.
+
 ## License
 
 [MIT + No Capture (MITNC-1.1)](LICENSE)
