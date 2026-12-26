@@ -18,6 +18,10 @@ The examples default to read-only or planning modes. Codex workspace writes
 and OpenCode builds default to exclusive execution. Pass `concurrency` to
 override a recipe's default.
 
+Set `model` in the factory options to enable [per-call overrides](config.md#model-overrides).
+The factory returns the default separately and puts `{model}` in each
+supported command. Keep the flag spelling specific to the CLI.
+
 ## Codex
 
 Save as `commands/codex.lua`.
@@ -30,11 +34,12 @@ return function(opts)
   })
   local sandbox = opts.sandbox or "read-only"
   assert(sandbox == "read-only" or sandbox == "workspace-write")
-  local flags = (opts.model and " --model " .. opts.model or "")
+  local flags = (opts.model and " --model {model}" or "")
              .. (opts.effort and " --effort " .. opts.effort or "")
   local base = "codex exec --color never --sandbox " .. sandbox
   return {
     name = opts.name,
+    model = opts.model,
     command = base .. flags .. " --json -",
     resume = base .. " resume" .. flags .. " --json {session_id} -",
     review_command = "codex exec" .. flags
@@ -70,11 +75,12 @@ Save as `commands/agy.lua`.
 ```lua
 return function(opts)
   check_options(opts, { name = "string", model = "string", instructions = "string", concurrency = "string" })
-  local base = "agy" .. (opts.model and " --model " .. opts.model or "")
+  local base = "agy" .. (opts.model and " --model {model}" or "")
     .. " --input-format stream-json --output-format stream-json --disable-slash-commands --mode plan"
   local policy = [[ --settings '{"permissions":{"deny":["write_file(*)","command(*)","execute_url(*)","mcp(*)"]}}']]
   return {
     name = opts.name,
+    model = opts.model,
     command = base,
     resume = base .. " --conversation {session_id}",
     review_command = base .. policy,
@@ -117,10 +123,11 @@ return function(opts)
   })
   local mode = opts.agent or "plan"
   assert(mode == "plan" or mode == "build")
-  local flags = " --format json" .. (opts.model and " --model '" .. opts.model .. "'" or "")
+  local flags = " --format json" .. (opts.model and " --model {model}" or "")
   local base = "opencode run --agent " .. mode .. (opts.standalone and " --standalone" or "") .. flags
   return {
     name = opts.name,
+    model = opts.model,
     command = base,
     resume = base .. " --session {session_id}",
     review_command = "opencode run --agent plan --standalone" .. flags,
@@ -157,10 +164,11 @@ Save as `commands/claude.lua`.
 return function(opts)
   check_options(opts, { name = "string", model = "string", instructions = "string", concurrency = "string" })
   local base = "claude --print --output-format json --permission-mode plan"
-    .. (opts.model and " --model " .. opts.model or "")
+    .. (opts.model and " --model {model}" or "")
   local command = base .. " --strict-mcp-config --tools Read,Glob,Grep"
   return {
     name = opts.name,
+    model = opts.model,
     command = command,
     concurrency = opts.concurrency,
     resume = command .. " --resume {session_id}",
@@ -195,9 +203,10 @@ array.
 ```lua
 return function(opts)
   check_options(opts, { name = "string", model = "string", concurrency = "string" })
-  local base = string.format("notes --read-only --json --model %s", opts.model)
+  local base = "notes --read-only --json --model {model}"
   return {
     name = opts.name,
+    model = opts.model,
     command = base .. " start",
     concurrency = opts.concurrency,
     resume = base .. " reopen {session_id}",

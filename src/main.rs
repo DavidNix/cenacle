@@ -59,6 +59,9 @@ struct Request {
     /// Narrow the selection to one named agent
     #[arg(long)]
     agent: Option<String>,
+    /// Override one selected agent's model for this call. Repeat for multiple agents
+    #[arg(long, value_name = "NAME=MODEL")]
+    model: Vec<String>,
     /// Continue only these named agents with their native IDs. Repeat for multiple agents
     #[arg(long, value_name="NAME=ID", conflicts_with_all=["agent","review_plan"])]
     resume: Vec<String>,
@@ -181,12 +184,29 @@ async fn council(mut request: Request) -> Result<ExitCode> {
         request.agent.as_deref(),
         &resumes,
     )?;
+    let mut models = BTreeMap::new();
+    for pair in &request.model {
+        let (name, model) = pair.split_once('=').context("--model expects NAME=MODEL")?;
+        ensure!(
+            selection.agents.contains_key(name),
+            "--model requires a selected agent, got {name:?}"
+        );
+        config::check_model(model).with_context(|| format!("invalid --model for {name:?}"))?;
+        ensure!(
+            models.insert(name, model).is_none(),
+            "duplicate --model for {name:?}"
+        );
+    }
     let calls = selection
         .agents
         .into_iter()
         .map(|(name, agent)| {
             let call = agent
-                .prepare(request.review_plan, resumes.remove(&name))
+                .prepare(
+                    request.review_plan,
+                    resumes.remove(&name),
+                    models.get(name.as_str()).copied(),
+                )
                 .with_context(|| format!("preparing {kind}.{name}"))?;
             Ok((name, call))
         })

@@ -12,6 +12,7 @@ in use. It starts no agents. If no config exists, start with
 | Change a project without affecting others | [Locations](#configuration-locations-and-precedence) and [project overrides](#project-overrides) |
 | Add a task or agent | [Task types](#task-types), [agent definitions](#defining-agents) and [exclusions](#agent-identity-and-exclusions) |
 | Use a skill or prompt for a task | [Parent guidance](#parent-guidance) |
+| Switch models for one request | [Model overrides](#model-overrides) |
 | Configure execution | [Concurrency](#concurrency), [commands](#commands-and-arguments) and [modules](#reusable-command-modules) |
 | Continue a conversation | [Sessions](#session-continuity) and [Lua hooks](#lua-input-and-output-hooks) |
 | Check or repair a setup | [Validation](#validation), [troubleshooting](#troubleshooting) and [migration](#migration) |
@@ -179,6 +180,46 @@ CLI calls have no shared lock. Command flags determine permissions.
   to text for the temporary directory. See the [OpenCode recipe](commands.md#opencode).
   The critique uses Cenacle's critique instructions in place of `instructions`.
 
+## Model overrides
+
+Pass `--model NAME=MODEL` once per selected agent you want to change.
+Use an available model ID for that agent. For example, with the example
+roster, preview a different model for DeepSeek while Luna keeps its default.
+
+```sh
+cenacle council --from helium --type review --model deepseek=provider/large --dry-run
+```
+
+Selection happens first. Unknown, excluded, unselected and duplicate names
+fail before any agent starts. Keep the same flags for execution. Repeat
+the override on each `--resume` to continue with that model. Check the
+CLI's support for switching models mid-session.
+
+The [command recipes](commands.md) enable overrides when you set `model`.
+For a custom CLI, return the default and put `{model}` where the CLI takes
+its model ID. Your CLI can use any flag or a positional argument.
+
+```lua
+return {
+  review = {
+    { name = "critic", model = "small", command = "my-agent --engine {model}" },
+  },
+}
+```
+
+Use one standalone `{model}` argument after the executable in each command
+that supports switching, including `review_command` and `resume`. A command
+without the placeholder stays fixed and rejects overrides. A placeholder
+requires a default. Cenacle substitutes one argument after splitting the
+command. Model IDs can contain `/`, `#` and internal spaces. Avoid leading
+hyphens, surrounding whitespace, control characters and reserved placeholders.
+
+For older modules, replace concatenation of `opts.model` into flags with
+`" --model {model}"` and return `model = opts.model` alongside `name`.
+Keep the flag conditional if the default is optional. Preserve custom flags
+and hooks. Run `cenacle validate` and check `--dry-run --verbose` for the
+resolved arguments. Neither command checks model availability.
+
 ## Session continuity
 
 Set `resume` to a complete command containing exactly one standalone
@@ -313,7 +354,7 @@ Only the parent can verify which skills it can access.
 ### Request validation
 
 Preview each task and continuation with the actual caller. Both preview
-formats check config structure, exclusions, selection, concurrency, resume
+formats check config structure, exclusions, selection, model overrides, concurrency, resume
 support and session ID syntax. They skip executable checks and hook calls.
 They cannot confirm that a session exists. For the example roster, a caller
 named `helium` can run these checks.

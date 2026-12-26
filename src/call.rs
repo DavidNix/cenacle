@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::Write;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 use tokio::process::Command;
 
@@ -39,9 +39,14 @@ pub struct Call {
 }
 
 impl Agent {
-    pub fn prepare(self, review_plan: bool, resume_id: Option<String>) -> Result<Call> {
-        let resume = if review_plan { None } else { self.resume };
-        let invocation = if let Some(id) = &resume_id {
+    pub fn prepare(
+        self,
+        review_plan: bool,
+        resume_id: Option<String>,
+        model_override: Option<&str>,
+    ) -> Result<Call> {
+        let mut resume = if review_plan { None } else { self.resume };
+        let mut invocation = if let Some(id) = &resume_id {
             resume
                 .as_ref()
                 .context("no session configured for this agent")?
@@ -51,6 +56,16 @@ impl Agent {
         } else {
             self.command
         };
+        ensure!(
+            model_override.is_none() || invocation.has_model(),
+            "--model requires a standalone {{model}} argument in the selected command"
+        );
+        if let Some(model) = model_override.or(self.model.as_deref()) {
+            invocation.bind_model(model)?;
+            if let Some(resume) = &mut resume {
+                resume.template.bind_model(model)?;
+            }
+        }
         Ok(Call {
             invocation,
             instructions: if review_plan {

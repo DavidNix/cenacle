@@ -2306,3 +2306,157 @@ printf '{"type":"text","sessionID":"%s","part":{"text":"%s %s"}}\n' "$id" "$turn
         "continued provider/deepseek"
     );
 }
+
+#[test]
+fn model_overrides_are_per_agent_per_request_and_stay_one_argument() {
+    let f = Fixture::new();
+    f.install_documented();
+    let args = [
+        "--from",
+        "parent",
+        "--model",
+        "luna=large",
+        "--model",
+        "deepseek=provider/local#low --another-flag",
+    ];
+    let preview = report(f.council(&[&args[..], &["--dry-run"]].concat(), ""), 0);
+    assert_eq!(
+        preview,
+        json!({"type":"review","agents":["deepseek","helium","luna"]})
+    );
+    let verbose = f.verbose_preview(&args);
+    f.no_calls();
+    let result = report(f.council(&args, "Review"), 0);
+    for (name, bin, model) in [
+        ("luna", "codex", "large"),
+        ("helium", "agy", "gemini-helium-low"),
+        ("deepseek", "opencode", "provider/local#low --another-flag"),
+    ] {
+        let call = &verbose["agents"][name];
+        let argv = shlex::split(call["command"].as_str().unwrap()).unwrap();
+        assert_eq!(call["argv"], json!(argv));
+        assert!(argv.windows(2).any(|a| a == ["--model", model]));
+        assert_eq!(f.recorded(bin, "args"), argv[1..].join("\n") + "\n");
+        assert_eq!(result["agents"][name]["status"], "ok");
+    }
+    let defaults = f.verbose_preview(&["--from", "parent"]);
+    assert!(
+        defaults["agents"]["luna"]["command"]
+            .as_str()
+            .unwrap()
+            .contains("--model gpt-6-luna")
+    );
+}
+
+#[test]
+fn model_overrides_work_on_resume_and_isolated_critique() {
+    let f = Fixture::new();
+    f.install_config(
+        &["claude"],
+        r#"
+        local claude = require("commands.claude")
+        return { plan = { claude { name = "writer", model = "small" } } }
+    "#,
+    );
+    for extra in [
+        &["--review-plan"][..],
+        &["--type", "plan", "--resume", "writer=claude-111"],
+    ] {
+        let args = [&["--from", "parent", "--model", "writer=large"][..], extra].concat();
+        let preview = f.verbose_preview(&args);
+        let call = &preview["agents"]["writer"];
+        assert!(call["command"].as_str().unwrap().contains("--model large"));
+        report(f.council(&args, "Plan"), 0);
+        let argv = f.recorded("claude", "args");
+        assert!(argv.contains("--model\nlarge\n"));
+        if extra[0] == "--review-plan" {
+            assert!(argv.contains("--no-session-persistence"));
+        } else {
+            assert!(argv.contains("--resume\nclaude-111\n"));
+            assert!(call["resume"].as_str().unwrap().contains("--model large"));
+        }
+    }
+}
+
+#[test]
+fn bad_model_overrides_fail_before_dispatch_in_both_previews_and_execution() {
+    let f = Fixture::new();
+    f.install_documented();
+    f.configure(r#"return { review = { fixed = { command = "claude --model fixed" } } }"#);
+    for args in [
+        vec!["--model", "luna"],
+        vec!["--model", "luna="],
+        vec!["--model", "luna=--help"],
+        vec!["--model", "luna=large", "--model", "luna=small"],
+        vec!["--model", "unknown=large"],
+        vec!["--model", "helium=small"],
+        vec!["--model", "fixed=small"],
+        vec!["--agent", "luna", "--model", "deepseek=small"],
+        vec!["--resume", "luna=codex-111", "--model", "deepseek=small"],
+    ] {
+        for mode in [&[][..], &["--dry-run"], &["--dry-run", "--verbose"]] {
+            let flags = [&["--from", "helium"][..], &args, mode].concat();
+            rejects(f.council(&flags, "Review"), "--model");
+        }
+    }
+    f.no_calls();
+}
+
+#[test]
+fn only_the_selected_command_needs_to_support_the_requested_override() {
+    let f = Fixture::new();
+    f.configure(
+        r#"
+        local agent = {
+            name = "critic", model = "small", command = "codex --engine {model}",
+            review_command = "codex --fixed",
+            resume = "codex continue {session_id}",
+            output = function(event) return {answer = event.text} end,
+        }
+        return { audit = { agent }, plan = { agent } }
+    "#,
+    );
+    let args = ["--from", "parent", "--model", "critic=local/large#low"];
+    for mode in [
+        &["--review-plan"][..],
+        &["--type", "plan", "--resume", "critic=test-1"],
+    ] {
+        rejects(f.council(&[&args[..], mode].concat(), "Check"), "--model");
+    }
+    f.no_calls();
+    let audit = f.verbose_preview(&[&args[..], &["--type", "audit"]].concat());
+    assert_eq!(
+        audit["agents"]["critic"]["argv"],
+        json!(["codex", "--engine", "local/large#low"])
+    );
+    let fixed = f.verbose_preview(&["--from", "parent", "--review-plan"]);
+    assert_eq!(
+        fixed["agents"]["critic"]["argv"],
+        json!(["codex", "--fixed"])
+    );
+}
+
+#[test]
+fn validate_checks_model_defaults_and_slots_in_every_command() {
+    let f = Fixture::new();
+    for fields in [
+        r#"command = "codex {model}""#,
+        r#"model = "", command = "codex {model}""#,
+        r#"model = "x", command = "{model} exec""#,
+        r#"model = "x", command = "codex --model={model}""#,
+        r#"model = "x", command = "codex {model} {model}""#,
+        r#"model = "x", command = "codex {model}", review_command = "codex prefix{model}""#,
+        r#"model = "x", command = "codex {model}", resume = "codex {model} {session_id} {model}", output = function() end"#,
+    ] {
+        f.configure(&format!("return {{ plan = {{ a = {{ {fields} }} }} }}"));
+        let validation = report(f.command().arg("validate").output().unwrap(), 1);
+        assert_eq!(validation["diagnostics"][0]["code"], "invalid_entry");
+        assert!(
+            validation["diagnostics"][0]["message"]
+                .as_str()
+                .unwrap()
+                .contains("model")
+        );
+    }
+    f.no_calls();
+}

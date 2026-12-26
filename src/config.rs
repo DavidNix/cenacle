@@ -29,6 +29,7 @@ pub enum Concurrency {
 #[serde(deny_unknown_fields)]
 struct Entry {
     name: Option<String>,
+    model: Option<String>,
     command: String,
     review_command: Option<String>,
     resume: Option<String>,
@@ -59,8 +60,44 @@ impl Invocation {
                 .is_some_and(|s| !s.trim().is_empty() && Path::new(s).file_name().is_some()),
             "missing executable in command"
         );
+        let mut slots = argv
+            .iter()
+            .enumerate()
+            .filter(|(_, arg)| arg.contains("{model}"));
+        if let Some((index, arg)) = slots.next() {
+            ensure!(
+                index > 0 && arg == "{model}" && slots.next().is_none(),
+                "use a single standalone {{model}} argument after the executable"
+            );
+        }
         Ok(Self { command, argv })
     }
+
+    pub fn has_model(&self) -> bool {
+        self.argv.iter().any(|arg| arg == "{model}")
+    }
+
+    // Bind after splitting so a model name can never introduce another flag.
+    pub fn bind_model(&mut self, model: &str) -> Result<()> {
+        if let Some(arg) = self.argv.iter_mut().find(|arg| *arg == "{model}") {
+            model.clone_into(arg);
+            self.command = shlex::try_join(self.argv.iter().map(String::as_str))?;
+        }
+        Ok(())
+    }
+}
+
+pub fn check_model(model: &str) -> Result<()> {
+    ensure!(
+        !model.is_empty()
+            && model.trim() == model
+            && !model.starts_with('-')
+            && !model.chars().any(char::is_control)
+            && !model.contains("{session_id}")
+            && !model.contains("{model}"),
+        "expected a nonempty model ID without leading hyphens, surrounding whitespace, control characters or placeholders"
+    );
+    Ok(())
 }
 
 // Keep the parsed template so validation and dispatch inspect the same argv.
@@ -107,6 +144,7 @@ impl Resume {
 
 pub struct Agent {
     file: String,
+    pub model: Option<String>,
     sample_events: Option<Vec<Value>>,
     pub command: Invocation,
     pub review_command: Option<Invocation>,
@@ -137,6 +175,9 @@ impl Entry {
             !key.is_string() || self.name.is_none(),
             "use either a keyed entry or a named array entry"
         );
+        if let Some(model) = &self.model {
+            check_model(model)?;
+        }
         let command = Invocation::parse(self.command)?;
         let review_command = self.review_command.map(Invocation::parse).transpose()?;
         for filename in self.review_files.keys() {
@@ -158,11 +199,19 @@ impl Entry {
             );
         }
         let resume = self.resume.map(Resume::parse).transpose()?;
+        let uses_model = command.has_model()
+            || review_command.as_ref().is_some_and(Invocation::has_model)
+            || resume.as_ref().is_some_and(|r| r.template.has_model());
+        ensure!(
+            uses_model == self.model.is_some(),
+            "configure a model default and a standalone {{model}} argument together"
+        );
         // Keep the original Lua array index or map key for closures. Selection
         // and merging always use the explicit name, even after reordering.
         let hooks = (self.input || self.output).then(|| program.hooks(kind, key));
         Ok(Agent {
             file: file.to_owned(),
+            model: self.model,
             sample_events: self.sample_events,
             command,
             review_command,

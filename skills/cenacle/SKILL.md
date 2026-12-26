@@ -35,6 +35,7 @@ can use its own name. List the caller first, then any other exclusions, as in
 | Continue planning | `--type plan --resume NAME=ID` per returning planner |
 | Critique an existing plan | `--review-plan` using the planners |
 | Implement requested changes | `--type build --agent NAME` for one writer |
+| Switch a selected agent's model for this call | `--model NAME=MODEL` per override |
 | Run a custom task | `--type NAME` |
 
 Check the preview's `type` and `agents`. If selection fails, resolve the
@@ -42,6 +43,11 @@ error or report it. Keep the original exclusions. Use `--agent NAME` for a
 single fresh call. Never combine `--resume` with `--agent` or `--review-plan`.
 For debugging or unfamiliar configurations, inspect `--dry-run --verbose`
 and the Lua source before trusting the commands.
+
+For a requested upgrade or downgrade, keep the agent name and pass the
+requested model ID, for example `--model deepseek=provider/large`. Confirm
+ambiguous choices with the user. Overrides never select agents or change
+defaults. If unsupported, see [model overrides](references/config.md#model-overrides).
 
 The optional fields guide **you**, the parent.
 
@@ -57,7 +63,7 @@ and request findings only. Never edit, execute or rewrite a plan under review.
 
 ## 2. Execute
 
-Keep the previewed selections and exclusions. Remove `--dry-run` and any
+Keep the previewed selections, exclusions and `--model` flags. Remove `--dry-run` and any
 `--verbose` flag, then send the prepared brief on stdin.
 
 ```sh
@@ -70,6 +76,7 @@ Verify and consolidate findings, attribute key observations and explain
 disagreements. Keep reviews read-only. For builds, inspect the
 diff before retrying a writer and verify the changes before reporting success.
 
-Retain each `session_id` with the project, task type and agent name in this
-conversation. Resume only the same task with the exact returned IDs. Report
+Retain each `session_id` with the project, task type, agent name and any model
+override in this conversation. Repeat `--model` on a resume to keep that model.
+Resume only the same task with the exact returned IDs. Report
 missing or rejected IDs. Start unrelated tasks fresh.

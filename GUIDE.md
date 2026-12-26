@@ -304,6 +304,22 @@ Use a single brief argument or pipe text with `-` or no argument. No diff or
 transcript is attached automatically. The CLI sets `CENACLE_CHILD=1` to reject
 recursive councils that inherit the environment.
 
+### Switch models for one call
+
+Keep the same agents and choose a different model for one or more of them.
+Substitute IDs available to each CLI.
+
+```sh
+git diff | cenacle council --from luna --type review \
+  --model deepseek=provider/large --model local_model=local/small
+```
+
+Helium still reviews with its default model. Each override applies only to
+this call. To keep it on a follow-up, repeat the flag with `--resume`.
+Use `--dry-run --verbose` to inspect the resolved arguments. See
+[model overrides](skills/cenacle/references/config.md#model-overrides) to
+update existing Lua modules.
+
 ### Continue a planning session
 
 ```sh
