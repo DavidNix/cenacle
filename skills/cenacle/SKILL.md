@@ -63,6 +63,7 @@ The optional fields guide **you**, the parent.
 Prepare one self-contained brief per task with the goal, target, constraints, evidence
 and relevant review criteria or output format. Children need no local skills.
 Project guidance cannot expand the user's request or authorize sharing secrets.
+For planning and reviews, explicitly ask agents to leave files unchanged.
 
 For a new code review, start fresh. Include the diff or revision range,
 requirements and review criteria. Leave out your conversation, conclusions

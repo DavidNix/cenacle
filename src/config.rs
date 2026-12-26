@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use crate::lua::{Hooks, Program};
 
 mod validate;
+mod worktree;
 use validate::Diagnostic;
 pub use validate::validate;
 
@@ -456,10 +457,11 @@ impl Config {
             }
         };
         let mut modules = Modules::new();
+        let common_dir = worktree::linked_common_dir();
         for file in files {
             let path = file.display().to_string();
             config.files.push(path.clone());
-            if let Err(error) = config.apply_file(&file, &mut modules) {
+            if let Err(error) = config.apply_file(&file, &mut modules, common_dir.as_deref()) {
                 let mut issue = Diagnostic::error("invalid_config", format!("{error:#}"));
                 issue.file = Some(path);
                 config.diagnostics.push(issue);
@@ -501,7 +503,12 @@ impl Config {
         Ok(task)
     }
 
-    fn apply_file(&mut self, file: &Path, modules: &mut Modules) -> Result<()> {
+    fn apply_file(
+        &mut self,
+        file: &Path,
+        modules: &mut Modules,
+        common_dir: Option<&str>,
+    ) -> Result<()> {
         let context = || format!("invalid config {}", file.display());
         let mut remaining = SOURCE_LIMIT;
         let source = read_source(file, &mut remaining).with_context(context)?;
@@ -513,9 +520,10 @@ impl Config {
             "invalid config {}: configuration and modules exceed 1 MiB",
             file.display()
         );
-        let program = Program::load(
-            json!({"path":file.to_string_lossy(), "source":source, "modules":modules}),
-        )
+        let program = Program::load(json!({
+            "path": file.to_string_lossy(), "source": source, "modules": modules,
+            "workspace": { "git_common_dir": common_dir }
+        }))
         .with_context(context)?;
         self.merge(&file.to_string_lossy(), &program)
             .with_context(context)

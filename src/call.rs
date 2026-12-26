@@ -135,6 +135,7 @@ impl Call {
             cmd.current_dir(dir.path())
                 .env("PWD", dir.path())
                 .env_remove("GIT_DIR")
+                .env_remove("GIT_COMMON_DIR")
                 .env_remove("GIT_WORK_TREE")
                 .env_remove("GIT_INDEX_FILE");
             for (name, contents) in &self.review_files {

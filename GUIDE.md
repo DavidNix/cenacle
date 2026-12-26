@@ -393,8 +393,9 @@ fresh. They reject `--resume` and omit session IDs. Keep the selected command
 read-only, including for an exclusive planner.
 
 The command recipes use native plan modes and the [Codex read-only sandbox](https://developers.openai.com/codex/noninteractive/).
-The critique commands disable Claude tools, apply [Antigravity deny rules](https://antigravity.google/docs/permissions/?tab=cli),
-and start a private OpenCode server. The `review_files` field supplies a temporary
+Antigravity runs in plan mode with `--sandbox` and the critique-only brief.
+The other critique commands disable Claude tools and start a private OpenCode
+server. The `review_files` field supplies a temporary
 [OpenCode tool policy](https://opencode.ai/docs/policies/) for plan critiques. Use a version with `--standalone` and policy support.
 Temporary directories protect against routine relative writes. They cannot
 confine arbitrary executables, plugins or absolute paths.

@@ -14,8 +14,8 @@ commands and sample events.
 - [Claude Code](#claude-code)
 - [Adding a new CLI](#adding-a-new-cli)
 
-The examples default to read-only or planning modes. Codex workspace writes
-and OpenCode builds default to exclusive execution. Pass `concurrency` to
+The examples default to read-only or planning modes. Codex workspace writes,
+Antigravity builds and OpenCode builds default to exclusive execution. Pass `concurrency` to
 override a recipe's default.
 
 Set `model` in the factory options to enable [per-call overrides](config.md#model-overrides).
@@ -73,6 +73,23 @@ sandbox for planning. Keep the sandbox option before the resume subcommand.
 Save as `commands/agy.lua`.
 
 ```lua
+-- Encode a path inside both JSON and a single-quoted command argument.
+local function git_permission()
+  local dir = workspace and workspace.git_common_dir
+  if not dir then return "" end
+  local bytes = {}
+  for i = 1, #dir do
+    local b = dir:byte(i)
+    assert(b >= 32 and b ~= 127 and b ~= 42, "unsafe Git directory for read_file")
+    if b == 34 or b == 39 or b == 92 then
+      bytes[i] = string.format("\\u%04x", b)
+    else
+      bytes[i] = dir:sub(i, i)
+    end
+  end
+  return ',"permissions":{"allow":["read_file(' .. table.concat(bytes) .. ')"]}'
+end
+
 local function output(event)
   if type(event) ~= "table" then return { error = "Malformed Antigravity event" } end
   if event.event == "init" and event.conversation_id and event.conversation_id ~= "" then
@@ -119,17 +136,28 @@ local function output(event)
 end
 
 return function(opts)
-  check_options(opts, { name = "string", model = "string", instructions = "string", concurrency = "string" })
+  check_options(opts, {
+    name = "string", model = "string", mode = "string",
+    instructions = "string", concurrency = "string",
+  })
+  local mode = opts.mode or "plan"
+  assert(mode == "plan" or mode == "auto" or mode == "accept-edits")
   local base = "agy" .. (opts.model and " --model {model}" or "")
-    .. " --input-format stream-json --output-format stream-json --disable-slash-commands --mode plan"
-  local policy = [[ --settings '{"permissions":{"deny":["write_file(*)","command(*)","execute_url(*)","mcp(*)"]}}']]
+    .. " --input-format stream-json --output-format stream-json"
+  local plan = base .. " --mode plan --sandbox"
+  local command
+  if mode == "plan" then
+    command = plan .. [[ --settings '{"toolPermission":"proceed-in-sandbox"]] .. git_permission() .. "}'"
+  else
+    command = base .. " --disable-slash-commands --mode " .. mode
+  end
   return {
     name = opts.name,
     model = opts.model,
-    command = base,
-    resume = base .. " --conversation {session_id}",
-    review_command = base .. policy,
-    concurrency = opts.concurrency,
+    command = command,
+    resume = command .. " --conversation {session_id}",
+    review_command = plan,
+    concurrency = opts.concurrency or (mode == "plan" and "parallel" or "exclusive"),
     instructions = opts.instructions,
     input = function(prompt)
       return { event = "user", message = { content = prompt } }
@@ -143,8 +171,24 @@ return function(opts)
 end
 ```
 
-[Antigravity](https://antigravity.google/docs/cli/headless/) takes one JSON
-user event and emits a stream. The critique command adds deny rules.
+Use the default [plan mode](https://antigravity.google/docs/cli/modes/) for
+planning, code review and security review. It expands `/plan`, so keep slash
+commands enabled. Reserve `mode = "auto"` or `"accept-edits"` for builds.
+
+- Launch and resume use `proceed-in-sandbox` so `git diff` can run without
+  an interactive approval. Ask agents to leave files unchanged in the brief.
+  The [terminal sandbox](https://antigravity.google/docs/sandbox/) can allow
+  writes inside the checkout.
+- In a linked worktree, verify that `--dry-run --verbose` shows a single
+  `read_file(.../.git)` grant matching `git rev-parse --path-format=absolute
+  --git-common-dir`. [Workspace metadata](config.md#lua-runtime) supplies
+  this path. Ordinary checkouts need no extra grant.
+- `--review-plan` runs in a scratch directory with critique-only instructions
+  and no `--settings` overrides.
+- [Headless mode](https://antigravity.google/docs/cli/headless/) takes one
+  JSON user event and emits a stream. Denied actions fail the turn even
+  when the process exits 0 with `SUCCESS` or a partial answer. Check the
+  [failure report](config.md#failed-calls) before deciding whether to retry.
 
 ## OpenCode
 

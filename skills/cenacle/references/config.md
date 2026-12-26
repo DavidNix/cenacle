@@ -392,6 +392,14 @@ inside Lua. Each layer including its modules is limited to 1 MiB and 256
 modules. Each VM has 32 MiB and two million Lua instructions. Agent
 processes have no execution deadline.
 
+In a registered linked Git worktree, `workspace.git_common_dir` provides
+the absolute path to the shared `.git` directory. Cenacle checks the nearest
+`.git` file, the `worktrees/<name>` registration and its path back to the
+checkout. The field is nil for ordinary checkouts, unsupported layouts or
+invalid registrations. The path alone grants no access. Use it only in a
+trusted recipe that needs to read shared Git metadata. Older binaries
+without this field need updating for the linked-worktree recipe.
+
 ## Project overrides
 
 Cenacle merges entries by task type and agent name, regardless of array

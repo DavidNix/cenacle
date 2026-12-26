@@ -9,6 +9,7 @@ if action == "select" then
 end
 
 local env = {
+  workspace = data.workspace or {},
   assert = assert, error = error, ipairs = ipairs, next = next, pairs = pairs,
   select = select, tonumber = tonumber, tostring = tostring, type = type,
   string = string, table = table,

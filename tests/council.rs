@@ -339,6 +339,87 @@ fn antigravity_reports_partial_denials_empty_turns_and_timeouts() {
 }
 
 #[test]
+fn antigravity_runs_git_in_the_sandbox_for_reviews_and_resumes() {
+    let f = Fixture::new();
+    f.install_panel();
+    for flag in [["--agent", "agy"], ["--resume", "agy=agy-111"]] {
+        let result = report(f.council(&flag, "Review the diff"), 0);
+        assert_eq!(result["agents"]["agy"]["status"], "ok");
+        let args = f.recorded("agy", "args");
+        assert!(args.lines().any(|arg| arg == "--sandbox"));
+        assert!(args.contains("--mode\nplan"));
+        assert!(!args.contains("--disable-slash-commands"));
+        assert!(!args.contains("--dangerously-skip-permissions"));
+        let mut argv = args.lines();
+        assert!(argv.any(|arg| arg == "--settings"));
+        let settings: Value = serde_json::from_str(argv.next().unwrap()).unwrap();
+        assert_eq!(settings, json!({"toolPermission": "proceed-in-sandbox"}));
+    }
+}
+
+#[test]
+fn antigravity_only_grants_registered_worktrees_read_access_to_their_common_dir() {
+    let f = Fixture::new();
+    f.install_panel();
+    let common = f.home.path().join("shared/.git");
+    let admin = common.join("worktrees/repo");
+    fs::create_dir_all(&admin).unwrap();
+    fs::create_dir(common.join("objects")).unwrap();
+    fs::write(common.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+    let marker = f.project.join(".git");
+    fs::write(&marker, "gitdir: ../shared/.git/worktrees/repo\n").unwrap();
+    fs::write(admin.join("commondir"), "../..\n").unwrap();
+    let permission = |flags: &[&str]| {
+        let plan = f.verbose_preview(flags);
+        let args = plan["agents"]["agy"]["argv"].as_array().unwrap();
+        let settings = args.iter().position(|a| a == "--settings").unwrap() + 1;
+        let rules: Value = serde_json::from_str(args[settings].as_str().unwrap()).unwrap();
+        rules["permissions"]["allow"].clone()
+    };
+    let args = ["--agent", "agy"];
+    // A checkout-controlled .git file alone must never authorize a mount.
+    assert!(permission(&args).is_null());
+    fs::write(admin.join("gitdir"), "../../HEAD\n").unwrap();
+    assert!(permission(&args).is_null());
+    fs::write(admin.join("gitdir"), "../../../../repo/.git\n").unwrap();
+    let path = common.canonicalize().unwrap();
+    let expected = json!([format!("read_file({})", path.display())]);
+    assert_eq!(permission(&args), expected);
+    assert_eq!(
+        permission(&["--type", "plan", "--resume", "agy=id"]),
+        expected
+    );
+    let critique = f.verbose_preview(&["--review-plan", "--agent", "agy"]);
+    assert!(
+        !critique["agents"]["agy"]["command"]
+            .as_str()
+            .unwrap()
+            .contains("--settings")
+    );
+    fs::write(admin.join("commondir"), "../../..\n").unwrap();
+    assert!(permission(&args).is_null());
+    fs::write(admin.join("commondir"), "../..\n").unwrap();
+    fs::rename(&marker, f.project.join("pointer")).unwrap();
+    std::os::unix::fs::symlink("pointer", &marker).unwrap();
+    assert!(permission(&args).is_null());
+    f.no_calls();
+}
+
+#[test]
+fn antigravity_preserves_an_explicit_auto_builder() {
+    let f = Fixture::new();
+    f.install_config(&["agy"], r#"local agy = require("commands.agy")
+        return { build = { agy { name = "orchestrator", mode = "auto", concurrency = "exclusive" } } }"#);
+    let preview = f.verbose_preview(&["--type", "build", "--agent", "orchestrator"]);
+    let call = &preview["agents"]["orchestrator"];
+    assert_eq!(call["concurrency"], "exclusive");
+    let command = call["command"].as_str().unwrap();
+    assert!(command.contains("--mode auto"));
+    assert!(!command.contains("--settings"));
+    f.no_calls();
+}
+
+#[test]
 fn default_review_starts_a_fresh_session_for_every_reviewer_with_the_same_diff() {
     let f = Fixture::new();
     f.install_panel();
@@ -548,22 +629,8 @@ fn plan_review_reuses_planners_and_keeps_relative_writes_out_of_the_project() {
     assert!(claude.contains("--strict-mcp-config\n--tools\n\n"));
     let agy = f.recorded("agy", "args");
     assert!(agy.contains("--mode\nplan"));
-    let settings = agy
-        .split_once("--settings\n")
-        .unwrap()
-        .1
-        .lines()
-        .next()
-        .unwrap();
-    let settings: Value = serde_json::from_str(settings).unwrap();
-    for rule in ["write_file(*)", "command(*)", "mcp(*)"] {
-        assert!(
-            settings["permissions"]["deny"]
-                .as_array()
-                .unwrap()
-                .contains(&json!(rule))
-        );
-    }
+    assert!(agy.contains("--sandbox"));
+    assert!(!agy.contains("--settings"));
     let opencode = f.recorded("opencode", "args");
     assert!(opencode.contains("--agent\nplan\n--standalone"));
     let policy: Value = serde_json::from_str(&f.recorded("opencode", "policy")).unwrap();
