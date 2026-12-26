@@ -1453,6 +1453,221 @@ fn explicit_config_bypasses_both_rosters_and_never_falls_back() {
 }
 
 #[test]
+fn task_guidance_only_reaches_the_parent_in_preview() {
+    let f = Fixture::new();
+    f.install_config(
+        &["codex"],
+        r#"
+        local codex = require("commands.codex")
+        local luna = codex { name = "luna", instructions = "Keep it short." }
+        return {
+            review = {
+                skills = { "code-review", "team:api-check" },
+                prompt = [[Check failed reservations.
+Use file references.]],
+                agents = { luna, { name = "other", command = "claude" } },
+            },
+            plan = { luna },
+        }
+        "#,
+    );
+    let validation = report(f.command().arg("validate").output().unwrap(), 0);
+    assert_eq!(validation["types"]["review"], json!(["luna", "other"]));
+    assert_eq!(validation["diagnostics"], json!([]));
+    assert!(
+        validation["unchecked"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("skill_availability"))
+    );
+    let fresh = ["--from", "other", "--agent", "luna"];
+    let resume = ["--from", "other", "--resume", "luna=codex-111"];
+    for args in [fresh, resume] {
+        let preview = report(f.council(&[&args[..], &["--dry-run"]].concat(), ""), 0);
+        assert_eq!(preview["skills"], json!(["code-review", "team:api-check"]));
+        assert_eq!(
+            preview["prompt"],
+            "Check failed reservations.\nUse file references."
+        );
+        assert_eq!(preview["agents"].as_object().unwrap().len(), 1);
+        assert_eq!(preview["agents"]["luna"]["instructions"], "Keep it short.");
+        assert!(preview["agents"]["luna"].get("prompt").is_none());
+        assert!(preview["agents"]["luna"].get("skills").is_none());
+    }
+    let plan = report(
+        f.council(&["--from", "other", "--type", "plan", "--dry-run"], ""),
+        0,
+    );
+    assert!(plan.get("prompt").is_none() && plan.get("skills").is_none());
+    let critique = report(
+        f.council(&["--from", "other", "--review-plan", "--dry-run"], ""),
+        0,
+    );
+    assert!(critique.get("prompt").is_none() && critique.get("skills").is_none());
+    f.no_calls();
+
+    for args in [fresh, resume] {
+        let result = report(f.council(&args, "Prepared review brief"), 0);
+        assert!(result.get("prompt").is_none() && result.get("skills").is_none());
+        assert_eq!(result["agents"]["luna"]["session_id"], "codex-111");
+        let input = f.recorded("codex", "stdin");
+        assert!(input.starts_with("Keep it short."));
+        assert!(input.ends_with("Prepared review brief"));
+        for stream in [input, f.recorded("codex", "args")] {
+            assert!(!stream.contains("code-review"));
+            assert!(!stream.contains("failed reservations"));
+        }
+    }
+}
+
+#[test]
+fn task_guidance_merges_by_field_and_can_be_cleared_without_changing_agents() {
+    let f = Fixture::new();
+    f.install_config(
+        &[],
+        r#"return {
+            audit = {
+                prompt = "Check ledger ordering.",
+                skills = { "ledger" },
+                agents = { {name = "one", command = "agy"} },
+            },
+        }"#,
+    );
+    let preview = || {
+        report(
+            f.council(&["--from", "parent", "--type", "audit", "--dry-run"], ""),
+            0,
+        )
+    };
+    f.configure(r#"return { audit = { {name = "two", command = "claude"} } }"#);
+    let inherited = preview();
+    assert_eq!(inherited["agents"].as_object().unwrap().len(), 2);
+    assert_eq!(inherited["prompt"], "Check ledger ordering.");
+    assert_eq!(inherited["skills"], json!(["ledger"]));
+
+    f.configure(r#"return { audit = { skills = {"payments"}, agents = {} } }"#);
+    let changed = preview();
+    assert_eq!(changed["skills"], json!(["payments"]));
+    assert_eq!(changed["prompt"], inherited["prompt"]);
+    assert_eq!(changed["agents"]["one"], inherited["agents"]["one"]);
+    f.configure(r#"return { audit = { prompt = "Check refunds.", skills = {}, agents = {} } }"#);
+    let prompt_only = preview();
+    assert!(prompt_only.get("skills").is_none());
+    assert_eq!(prompt_only["prompt"], "Check refunds.");
+    f.configure(r#"return { audit = { prompt = false, agents = {} } }"#);
+    let skills_only = preview();
+    assert!(skills_only.get("prompt").is_none());
+    assert_eq!(skills_only["skills"], json!(["ledger"]));
+    f.no_calls();
+}
+
+#[test]
+fn invalid_task_guidance_is_reported_before_any_dispatch() {
+    let f = Fixture::new();
+    for (key, value) in [
+        ("prompt", "true"),
+        ("prompt", r#""   ""#),
+        ("prompt", r#"{ "something" }"#),
+        ("skills", r#""code-review""#),
+        ("skills", r#"{ name = "code-review" }"#),
+        ("skills", r#"{ "code-review", 3 }"#),
+        ("skills", r#"{ "code-review", "code-review" }"#),
+        ("skills", r#"{ "" }"#),
+        ("skills", r#"{ "../private" }"#),
+        ("skills", r#"{ "team:" }"#),
+        ("skills", r#"{ "team:.." }"#),
+        ("skils", r#"{ "typo" }"#),
+    ] {
+        f.configure(&format!(
+            r#"return {{
+            review = {{ {key} = {value}, agents = {{ {{name = "one", command = "codex"}} }} }},
+            plan = {{ {{name = "two", command = "agy"}} }},
+        }}"#
+        ));
+        let validation = report(f.command().arg("validate").output().unwrap(), 1);
+        let error = &validation["diagnostics"][0];
+        assert_eq!(error["code"], "invalid_task");
+        assert_eq!(error["type"], "review");
+        assert_eq!(error["field"], key);
+        assert!(error.get("agent").is_none());
+        rejects(
+            f.council(&["--from", "parent", "--type", "plan"], "skip"),
+            &format!("review.{key}"),
+        );
+    }
+    f.no_calls();
+}
+
+#[test]
+fn legacy_agent_keys_are_still_unambiguous_in_a_task() {
+    let f = Fixture::new();
+    f.configure(
+        r#"return {review = {
+        agents = {command = "codex"},
+        prompt = {command = "agy"},
+        skills = {command = "opencode"},
+    }}"#,
+    );
+    let preview = report(f.council(&["--from", "outside", "--dry-run"], ""), 0);
+    assert!(preview.get("prompt").is_none() && preview.get("skills").is_none());
+    assert_eq!(preview["agents"]["agents"]["argv"][0], "codex");
+    assert_eq!(preview["agents"]["prompt"]["argv"][0], "agy");
+    assert_eq!(preview["agents"]["skills"]["argv"][0], "opencode");
+    f.no_calls();
+}
+
+#[test]
+fn expanded_tasks_preserve_selection_overrides_and_lua_hooks() {
+    let f = Fixture::new();
+    f.install_config(
+        &["codex", "agy"],
+        r#"
+        local codex = require("commands.codex")
+        local agy = require("commands.agy")
+        local luna = codex { name = "luna" }
+        local helium = agy { name = "helium" }
+        return {
+            plan = { skills = { "planning" }, agents = { luna, helium } },
+            review = { helium, luna },
+        }
+        "#,
+    );
+    f.configure(
+        r#"
+        local codex = require("commands.codex")
+        return { review = { agents = {
+            helium = false, luna = codex { model = "local" }
+        } } }
+        "#,
+    );
+    let result = report(f.command().arg("validate").output().unwrap(), 0);
+    assert_eq!(
+        result["types"],
+        json!({"plan":["helium","luna"],"review":["luna"]})
+    );
+    assert_eq!(result["diagnostics"], json!([]));
+    let preview = report(f.council(&["--from", "parent", "--dry-run"], ""), 0);
+    assert!(
+        preview["agents"]["luna"]["command"]
+            .as_str()
+            .unwrap()
+            .contains("--model local")
+    );
+    let critique = report(
+        f.council(&["--from", "luna", "--review-plan", "--dry-run"], ""),
+        0,
+    );
+    assert_eq!(critique["skills"], json!(["planning"]));
+    assert_eq!(critique["agents"]["helium"]["isolated"], true);
+    f.no_calls();
+    let review = report(f.council(&["--from", "parent"], "check"), 0);
+    assert_eq!(review["agents"]["luna"]["answer"], "codex reply");
+    let plan = report(f.council(&["--from", "luna", "--type", "plan"], "draft"), 0);
+    assert_eq!(plan["agents"]["helium"]["session_id"], "agy-111");
+    assert!(plan["agents"].get("luna").is_none());
+}
+
+#[test]
 fn documented_config_selects_one_of_two_builders_after_exclusions() {
     let f = Fixture::new();
     f.install_documented();

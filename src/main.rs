@@ -62,7 +62,7 @@ struct Request {
     /// Continue only these named agents with their native IDs. Repeat for multiple agents
     #[arg(long, value_name="NAME=ID", conflicts_with_all=["agent","review_plan"])]
     resume: Vec<String>,
-    /// Show the effective commands without reading stdin or launching agents
+    /// Show parent guidance and effective commands without reading stdin or launching agents
     #[arg(long)]
     dry_run: bool,
     /// Self-contained task and context. Use - or omit it to read stdin
@@ -93,6 +93,8 @@ struct Report<'a> {
     kind: &'a str,
     role: &'a str,
     task: &'a str,
+    #[serde(flatten)]
+    guidance: Option<config::Guidance>,
     agents: BTreeMap<String, Outcome>,
 }
 
@@ -157,8 +159,14 @@ async fn council(mut request: Request) -> Result<ExitCode> {
         );
     }
     // Validate every selected entry before starting any of them.
-    let calls = Config::load(request.config.as_deref())?
-        .select(kind, &excluded_agents, request.agent.as_deref(), &resumes)?
+    let selection = Config::load(request.config.as_deref())?.select(
+        kind,
+        &excluded_agents,
+        request.agent.as_deref(),
+        &resumes,
+    )?;
+    let calls = selection
+        .agents
         .into_iter()
         .map(|(name, agent)| {
             let call = agent
@@ -181,6 +189,7 @@ async fn council(mut request: Request) -> Result<ExitCode> {
         kind,
         role,
         task,
+        guidance: request.dry_run.then_some(selection.guidance),
         agents: BTreeMap::new(),
     };
     let brief = (!request.dry_run).then(|| read_brief(brief)).transpose()?;

@@ -23,7 +23,7 @@ pub(super) struct Diagnostic {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) index: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    field: Option<&'static str>,
+    field: Option<String>,
     pub(super) message: String,
 }
 
@@ -54,6 +54,11 @@ impl Diagnostic {
         self.agent = agent.map(str::to_owned);
         self
     }
+
+    pub(super) fn with_field(mut self, field: &str) -> Self {
+        self.field = Some(field.to_owned());
+        self
+    }
 }
 
 #[derive(Serialize)]
@@ -62,7 +67,7 @@ struct Report {
     files: Vec<String>,
     types: BTreeMap<String, Vec<String>>,
     diagnostics: Vec<Diagnostic>,
-    unchecked: &'static [&'static str],
+    unchecked: Vec<&'static str>,
 }
 
 fn executable(path: &Path) -> bool {
@@ -90,9 +95,8 @@ fn available(program: &str, isolated: bool) -> bool {
 
 impl Agent {
     fn check(&mut self, kind: &str, name: &str, diagnostics: &mut Vec<Diagnostic>) {
-        let mut report = |field, mut issue: Diagnostic| {
-            issue.field = Some(field);
-            diagnostics.push(issue.at(&self.file, kind, Some(name)));
+        let mut report = |field, issue: Diagnostic| {
+            diagnostics.push(issue.at(&self.file, kind, Some(name)).with_field(field));
         };
         let mut check_command = |field, invocation: &Invocation, isolated| {
             let program = &invocation.argv[0];
@@ -171,35 +175,39 @@ impl Agent {
 
 pub fn validate(explicit: Option<&Path>) -> Result<ExitCode> {
     let Config {
-        mut groups,
+        mut tasks,
         files,
         mut diagnostics,
     } = Config::read(explicit);
     let mut types = BTreeMap::new();
-    for (kind, group) in &mut groups {
-        types.insert(kind.clone(), group.keys().cloned().collect());
-        for (name, agent) in group {
+    for (kind, task) in &mut tasks {
+        types.insert(kind.clone(), task.agents.keys().cloned().collect());
+        for (name, agent) in &mut task.agents {
             agent.check(kind, name, &mut diagnostics);
         }
     }
-    if diagnostics.is_empty() && groups.values().all(|group| group.is_empty()) {
+    if diagnostics.is_empty() && tasks.values().all(|task| task.agents.is_empty()) {
         diagnostics.push(Diagnostic::warning(
             "no_agents",
             "configuration has no active agents",
         ));
     }
     let valid = diagnostics.iter().all(|issue| issue.severity != "error");
+    let mut unchecked = vec![
+        "command_flags",
+        "model_availability",
+        "authentication",
+        "live_responses",
+    ];
+    if tasks.values().any(|task| !task.guidance.skills.is_empty()) {
+        unchecked.push("skill_availability");
+    }
     let report = Report {
         valid,
         files,
         types,
         diagnostics,
-        unchecked: &[
-            "command_flags",
-            "model_availability",
-            "authentication",
-            "live_responses",
-        ],
+        unchecked,
     };
     println!("{}", serde_json::to_string_pretty(&report)?);
     Ok(if valid {

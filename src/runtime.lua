@@ -47,15 +47,26 @@ end
 
 -- Keep closures and their upvalues in Lua. Only JSON-compatible fields
 -- and hook presence cross the boundary for validation and previews.
-roster = evaluate(data.source, data.path)
-assert(type(roster) == "table", "config must return a table")
+local config = evaluate(data.source, data.path)
+assert(type(config) == "table", "config must return a table")
+roster = {}
 local metadata = {}
-for kind, group in pairs(roster) do
-  assert(type(group) == "table", "expected a table of agents for " .. tostring(kind))
-  metadata[kind] = {}
+for kind, task in pairs(config) do
+  assert(type(task) == "table", "expected a table of agents for " .. tostring(kind))
+  -- Both forms use the original keys to look up hook closures. A keyed
+  -- agent named "agents" with its own command is still an ordinary entry.
+  local group, entries = task, {}
+  metadata[kind] = { agents = entries }
+  if type(task.agents) == "table" and type(task.agents.command) ~= "string" then
+    group = task.agents
+    for key, value in pairs(task) do
+      if key ~= "agents" then metadata[kind][key] = value end
+    end
+  end
+  roster[kind] = group
   for key, entry in pairs(group) do
     if entry == false then
-      metadata[kind][key] = false
+      entries[key] = false
     else
       local where = tostring(kind) .. "." .. tostring(key)
       if type(key) == "number" then
@@ -74,7 +85,7 @@ for kind, group in pairs(roster) do
           fields[name] = value
         end
       end
-      metadata[kind][key] = fields
+      entries[key] = fields
     end
   end
 end

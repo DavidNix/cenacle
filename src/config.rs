@@ -177,11 +177,74 @@ impl Entry {
     }
 }
 
-type Group = BTreeMap<String, Agent>;
+#[derive(Default)]
+pub struct Task {
+    pub agents: BTreeMap<String, Agent>,
+    pub guidance: Guidance,
+}
+
+// Only the parent sees this metadata, and only when previewing a task.
+#[derive(Default, Serialize)]
+pub struct Guidance {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    prompt: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    skills: Vec<String>,
+}
+
+impl Guidance {
+    fn apply(&mut self, field: &str, value: &Value) -> Result<()> {
+        match field {
+            "prompt" if value == false => self.prompt = None,
+            "prompt" => {
+                let text = value
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .context("expected a nonempty string or false")?;
+                self.prompt = Some(text.to_owned());
+            }
+            // Lua represents both an empty list and an empty map as {}.
+            "skills" if value.as_object().is_some_and(|m| m.is_empty()) => self.skills.clear(),
+            "skills" => {
+                let skills = value
+                    .as_array()
+                    .context("expected an array of skill names")?;
+                let mut seen = BTreeSet::new();
+                let mut names = Vec::with_capacity(skills.len());
+                for (index, item) in skills.iter().enumerate() {
+                    let name = item
+                        .as_str()
+                        .with_context(|| format!("expected a skill name at index {}", index + 1))?;
+                    check_skill_name(name)
+                        .with_context(|| format!("invalid skill at index {}", index + 1))?;
+                    ensure!(seen.insert(name), "duplicate skill {name:?}");
+                    names.push(name.to_owned());
+                }
+                self.skills = names;
+            }
+            _ => bail!("unknown task field, expected agents, prompt or skills"),
+        }
+        Ok(())
+    }
+}
+
+// Parents resolve installed skills by name, including plugin-qualified names.
+fn check_skill_name(name: &str) -> Result<()> {
+    let check = |part: &str| {
+        ensure!(!matches!(part, "." | ".."), "expected a skill name");
+        check_name(part)
+    };
+    if let Some((plugin, skill)) = name.split_once(':') {
+        check(plugin)?;
+        check(skill)
+    } else {
+        check(name)
+    }
+}
 
 #[derive(Default)]
 pub struct Config {
-    groups: BTreeMap<String, Group>,
+    tasks: BTreeMap<String, Task>,
     files: Vec<String>,
     diagnostics: Vec<Diagnostic>,
 }
@@ -363,20 +426,21 @@ impl Config {
         excluded: &[String],
         name: Option<&str>,
         resumes: &BTreeMap<String, String>,
-    ) -> Result<Group> {
+    ) -> Result<Task> {
         // The caller can be external to the configured roster.
         for id in excluded {
             check_name(id).with_context(|| format!("invalid value for --from: {id:?}"))?;
         }
-        let mut agents = self.groups.remove(kind).with_context(|| {
+        let mut task = self.tasks.remove(kind).with_context(|| {
             let names = self
-                .groups
+                .tasks
                 .keys()
                 .map(String::as_str)
                 .collect::<Vec<_>>()
                 .join(", ");
             format!("unknown type {kind:?}. Configured types: {names}")
         })?;
+        let agents = &mut task.agents;
         agents.retain(|key, _| {
             !excluded.contains(key)
                 && name.is_none_or(|wanted| key == wanted)
@@ -406,7 +470,7 @@ impl Config {
                 "multiple agents selected but {kind}.{name} requires exclusive access to this council. {hint}"
             );
         }
-        Ok(agents)
+        Ok(task)
     }
 
     fn apply_file(&mut self, file: &Path, modules: &mut Modules) -> Result<()> {
@@ -434,9 +498,24 @@ impl Config {
             .metadata()
             .as_object()
             .context("expected task types keyed by name")?;
-        for (kind, entries) in layer {
+        for (kind, spec) in layer {
             check_name(kind)?;
-            let group = self.groups.entry(kind.clone()).or_default();
+            let task = self.tasks.entry(kind.clone()).or_default();
+            let fields = spec.as_object().context("expected a task table")?;
+            for (field, value) in fields {
+                if field != "agents"
+                    && let Err(err) = task.guidance.apply(field, value)
+                {
+                    let message = format!("invalid config {file}: {kind}.{field}: {err:#}");
+                    self.diagnostics.push(
+                        Diagnostic::error("invalid_task", message)
+                            .at(file, kind, None)
+                            .with_field(field),
+                    );
+                }
+            }
+            let entries = fields.get("agents").context("missing agents in task")?;
+            let group = &mut task.agents;
             let mut seen = BTreeSet::new();
             let mut insert = |key: Value, name: Option<&str>, value: &Value| -> Result<()> {
                 let name = name.context("array entries require an explicit agent name (string)")?;
