@@ -6,6 +6,10 @@ Cenacle lets your agent ask other coding agents to challenge a plan, review a
 diff, or implement a change. Your agent compares their answers and brings the
 findings back to the conversation you're already in.
 
+> [!WARNING]
+> Cenacle hasn't reached a stable release yet. Expect frequent breaking changes
+> to CLI commands, configuration, and output formats.
+
 ```text
 $cenacle review this migration plan. How could we lose data?
 $cenacle ask the same planners how they'd roll back after the first write.
