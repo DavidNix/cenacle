@@ -21,14 +21,14 @@ agent owns the conversation and synthesizes the results.
   an explicit, stable `name`. Reuse that name across tasks even when the
   commands differ. Use `plan`, `review` and `build` as the starter types and
   allow custom types.
-- Use agent names for `--from`, `--agent`, `--resume` and results. Exclude
-  all names in `--from` even on explicit selection or resume. Never infer
-  agent identity from a program, module or model. Multiple agents may
-  use the same CLI.
+- Default to all configured agents for each task. Repeat `--agent` to select
+  a subset or `--resume` to continue named sessions. Match exact agent
+  names. Never require a caller identity or infer one from a program,
+  module or model. Multiple agents may use the same CLI.
 - For concurrent task types, qualify `--agent`, `--model` and `--resume`
-  with `TYPE:NAME`. Keep `--from` global. Validate all selections and briefs
-  before dispatch. An exclusive agent must be the only call across the
-  entire invocation. Keep briefs and results separate by task.
+  with `TYPE:NAME`. Validate all selections and briefs before dispatch.
+  An exclusive agent must be the only call across the entire invocation.
+  Keep briefs and results separate by task.
 - Define launch, resume, input formatting and output parsing (including
   session ID extraction) in Lua. Adding a CLI must require only config
   changes. Run complete commands without injecting flags.
@@ -40,7 +40,9 @@ agent owns the conversation and synthesizes the results.
   use a read-only sandbox with planning instructions.
 - Creating a plan and reviewing an existing plan use the same planners.
   Plan reviews are critique-only and run outside the checkout. Code reviews
-  use the review agents.
+  start independent review sessions. Give each reviewer the diff or revision
+  range, requirements and criteria. Leave out the parent conversation,
+  conclusions and other reviewers' findings.
 - Keep coordination to a single request and its responses. Persistent
   orchestration state and execution graphs are out of scope. The parent
   retains each native session ID and explicitly selects agents to resume.

@@ -10,7 +10,7 @@ in use. It starts no agents. If no config exists, start with
 | --- | --- |
 | Set up a new roster | [Example configuration](#example-configuration) and [command recipes](commands.md) |
 | Change a project without affecting others | [Locations](#configuration-locations-and-precedence) and [project overrides](#project-overrides) |
-| Add a task or agent | [Task types](#task-types), [agent definitions](#defining-agents) and [exclusions](#agent-identity-and-exclusions) |
+| Add a task or agent | [Task types](#task-types), [agent definitions](#defining-agents) and [agent selection](#agent-selection) |
 | Use a skill or prompt for a task | [Parent guidance](#parent-guidance) |
 | Run several tasks together | [Concurrent tasks](#concurrent-tasks) |
 | Switch models for one request | [Model overrides](#model-overrides) |
@@ -33,7 +33,7 @@ bypasses discovery of the home and project files.
 
 1. Inspect existing files and adjacent `commands/` directories. Preserve
    unrelated settings. For older formats, follow [migration](#migration).
-2. Identify the calling agent, requested tasks, participants, models,
+2. Identify the requested tasks, participants, models,
    permissions and need for follow-up turns. Check installed CLI help and
    available model IDs. Avoid paid calls during setup.
 3. For new personal defaults, run `cenacle init` once. It creates
@@ -44,8 +44,8 @@ bypasses discovery of the home and project files.
 4. Write only the requested entries. Define complete commands inline or
    copy the required [command recipes](commands.md) into `commands/` beside
    the file. Adapt flags to the installed versions.
-5. [Validate and preview](#validation) from the target project with the actual
-   caller. For setup-only requests, report the paths, validation findings and
+5. [Validate and preview](#validation) from the target project.
+   For setup-only requests, report the paths, validation findings and
    preview results, then stop before dispatching any agents.
 
 ## Example configuration
@@ -145,16 +145,26 @@ same name. In the example, `luna` has write access only for `build`.
 OpenCode's `agent = "build"` selects its native mode. The Cenacle agent
 name remains `deepseek`.
 
-## Agent identity and exclusions
+## Agent selection
 
 Names must be unique within each task in a file. Use ASCII letters, digits,
 underscores, dots and hyphens with no leading hyphen. Give models that share
 a CLI distinct names to select or resume them independently.
 
-Put the caller's name first in `--from`. Add other exclusions with commas or
-repeat the flag. Explicit flags replace `CENACLE_FROM`. Cenacle matches exact
-agent names even with `--agent` or `--resume`. It never infers identity from
-a command, module or model. An external caller can use its own name.
+Each task starts with its full roster. The parent needs no agent name.
+Cenacle matches exact names, even when the parent uses the same CLI or model.
+
+| Selection | Example |
+| --- | --- |
+| All reviewers | `cenacle council --type review --dry-run` |
+| Only Luna and Helium | `cenacle council --type review --agent luna --agent helium --dry-run` |
+| Continue Helium's review | `cenacle council --type review --resume helium=ID --dry-run` |
+
+To skip a reviewer, preview the full roster first. For example, to skip
+DeepSeek in the [example configuration](#example-configuration), preview
+and run with `--agent luna --agent helium`. If no names remain, stop.
+Omitting `--agent` on a fresh request would select everyone again. Unknown
+or duplicate targets fail the whole request before launch.
 
 ## Concurrent tasks
 
@@ -174,18 +184,18 @@ return {
 }
 ```
 
-Repeat `--type` once for each distinct task. Keep `--from` global. Both
-tasks below exclude Astra and call Neon independently.
+Repeat `--type` once for each distinct task. Each reviewer gets a separate
+session for each task, for a total of four calls in this example.
 
 ```sh
-cenacle council --from astra --type review --type security --dry-run
+cenacle council --type review --type security --dry-run
 ```
 
 ```json
 {
   "tasks": {
-    "review": { "skills": ["code-review"], "agents": ["neon"] },
-    "security": { "skills": ["security-review"], "agents": ["neon"] }
+    "review": { "skills": ["code-review"], "agents": ["astra", "neon"] },
+    "security": { "skills": ["security-review"], "agents": ["astra", "neon"] }
   }
 }
 ```
@@ -195,7 +205,7 @@ exactly one nonempty string per requested type. Use a JSON encoder for
 multiline briefs. Include the relevant evidence in each brief.
 
 ```sh
-cenacle council --from astra --type review --type security - <<'JSON'
+cenacle council --type review --type security - <<'JSON'
 {
   "review": "Review this change for regressions. The cache now keys entries by user ID alone.",
   "security": "Check tenant isolation. The cache now keys entries by user ID alone, and IDs repeat across tenants."
@@ -203,7 +213,8 @@ cenacle council --from astra --type review --type security - <<'JSON'
 JSON
 ```
 
-When requesting multiple types, qualify every target, even unique names.
+With multiple types, qualify `--agent`, `--model` and `--resume` targets,
+even unique names. Each type without an explicit selection uses its full roster.
 The order of flags does not affect which task a target belongs to.
 
 | Flag | Effect |
@@ -212,8 +223,8 @@ The order of flags does not affect which task a target belongs to.
 | `--model security:neon=MODEL` | Override only the selected security agent's model. |
 | `--resume review:neon=ID` | Resume only the named sessions within review. Other types start fresh unless resumed. |
 
-Use at most one `--agent` per type. Repeat `--model` and `--resume` for
-distinct targets. Within a type, `--resume` conflicts with `--agent` and
+Repeat `--agent`, `--model` or `--resume` for distinct targets within a task.
+Within a type, `--resume` conflicts with `--agent` and
 plan critique. For a critique alongside other tasks, include `--type plan`
 and `--review-plan`. Only the plan task runs in critique mode.
 
@@ -222,7 +233,7 @@ exit 1. Store each returned ID with its type and name in the conversation.
 Preview follow-ups with the original type and agent for each ID.
 
 ```sh
-cenacle council --from astra --type review --type security \
+cenacle council --type review --type security \
   --resume review:neon=review-123 --resume security:neon=security-456 --dry-run
 ```
 
@@ -238,10 +249,10 @@ call, even if another type uses the same agent. If any selected agent is
 exclusive, it must be the only call in the entire invocation. Cenacle
 rejects conflicts before starting any process.
 
-In the example, `--from helium --type build` leaves both builders eligible.
-Add `--agent luna` to choose one. Using `--from deepseek --type build`
-already leaves only `luna`. Resume exclusive agents individually. Separate
-CLI calls have no shared lock. Command flags determine permissions.
+In the example, `--type build` selects two exclusive builders and fails.
+Use `--type build --agent luna` to choose one. Resume exclusive agents
+individually. Separate CLI calls have no shared lock. Command flags
+determine permissions.
 
 ## Commands and arguments
 
@@ -263,10 +274,10 @@ Use an available model ID for that agent. For example, with the example
 roster, preview a different model for DeepSeek while Luna keeps its default.
 
 ```sh
-cenacle council --from helium --type review --model deepseek=provider/large --dry-run
+cenacle council --type review --model deepseek=provider/large --dry-run
 ```
 
-Selection happens first. Unknown, excluded, unselected and duplicate names
+Selection happens first. Unknown, unselected and duplicate names
 fail before any agent starts. Keep the same flags for execution. Repeat
 the override on each `--resume` to continue with that model. Check the
 CLI's support for switching models mid-session.
@@ -297,6 +308,11 @@ and hooks. Run `cenacle validate` and check `--dry-run --verbose` for the
 resolved arguments. Neither command checks model availability.
 
 ## Session continuity
+
+Make `command` start a new session. For code review, keep the launch
+read-only and give reviewers the diff or revision range, requirements and
+criteria. Omit the parent conversation and prior findings. Avoid commands
+that pick up the latest conversation automatically.
 
 Set `resume` to a complete command containing exactly one standalone
 `{session_id}` argument. Match the launch model, permissions and output
@@ -429,18 +445,17 @@ Only the parent can verify which skills it can access.
 
 ### Request validation
 
-Preview each task and continuation with the actual caller. Both preview
-formats check config structure, exclusions, selection, model overrides, concurrency, resume
+Preview each task and continuation with the intended selections. Both preview
+formats check config structure, selection, model overrides, concurrency, resume
 support and session ID syntax. They skip executable checks and hook calls.
-They cannot confirm that a session exists. For the example roster, a caller
-named `helium` can run these checks.
+They cannot confirm that a session exists. Try these checks with the example roster.
 
 ```sh
-cenacle council --from helium --type plan --dry-run
-cenacle council --from helium --type plan --resume deepseek=example-id --dry-run
-cenacle council --from helium --review-plan --dry-run
-cenacle council --from helium --type review --dry-run
-cenacle council --from helium --type build --agent luna --dry-run
+cenacle council --type plan --dry-run
+cenacle council --type plan --resume deepseek=example-id --dry-run
+cenacle council --review-plan --dry-run
+cenacle council --type review --dry-run
+cenacle council --type build --agent luna --dry-run
 ```
 
 For one type the default JSON contains `type`, a list of selected names in
@@ -451,7 +466,7 @@ tasks](#concurrent-tasks), check `agents` and guidance under each type in
 For setup and debugging, add `--verbose` to the preview.
 
 ```sh
-cenacle council --from helium --type plan --dry-run --verbose
+cenacle council --type plan --dry-run --verbose
 ```
 
 This returns the detailed report with `agents` keyed by name. Inspect the
@@ -470,10 +485,14 @@ programs. Test new protocols with a local stand-in.
 | `invalid_entry` | Inspect the reported task and index. Check unique names, full commands and supported fields. |
 | `executable_unavailable` | Check execute permissions and `PATH`. Isolated critiques need an absolute path or a program on an absolute `PATH` entry. |
 | `output_untested` or `invalid_output` | Add or correct `sample_events` and verify the answer and session ID against the CLI's event format. |
-| No eligible agents | Compare `types` with the requested task, exclusions and selection. Preserve the intended exclusions. |
+| No eligible agents | Check `types` in `cenacle validate` for the exact task and agent names. Confirm the roster has entries. |
 | Several agents selected with an exclusive agent | Choose one with `--agent NAME` or resume it separately. |
 
 ## Migration
+
+Remove `--from` and `CENACLE_FROM` from scripts. Preview the full roster
+and repeat `--agent NAME` for the agents you want. Reports identify
+participants by the keys under `agents`.
 
 Replace legacy `writes = true` with `concurrency = "exclusive"` and remove
 `writes = false`. Check permissions in the command itself.
@@ -486,10 +505,6 @@ Change imports to `require("commands.<cli>")`. In each factory, accept
 the command. Preserve custom flags and hooks. Give each array entry a name
 and remove any `harness` field. Keyed entries can keep their existing keys.
 
-Review `--from`, `CENACLE_FROM`, `--agent` and `--resume` in scripts. Replace
-old executable-based exclusions with the exact agent names. JSON consumers
-should read `excluded_agents` in place of `excluded_harnesses` and use each
-key under `agents` as the identity. The per-result `harness` field is gone.
 Validate and preview from each project before dispatching.
 
 ### Migrating YAML or JSONC

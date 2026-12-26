@@ -20,13 +20,13 @@ only for CLI-specific recipes.
 every `--resume`. Preview again if the arguments or configuration change.
 
 ```sh
-cenacle council --from luna --type review --dry-run
+cenacle council --type review --dry-run
 ```
 
-Replace `luna` with your agent name. If unsure, check `cenacle validate` and
-the Lua config. Never infer identity from a CLI or model. An external caller
-can use its own name. List the caller first, then any other exclusions, as in
-`--from luna,helium`. Explicit flags replace `CENACLE_FROM`.
+By default, ask all agents configured for the task, even those using the
+same CLI or model as you. To choose a subset, repeat `--agent`, for example
+`--agent luna --agent helium`. If asked to skip someone, preview the roster,
+then preview again with one `--agent` per remaining name. If nobody remains, stop.
 
 | Request | Arguments |
 | --- | --- |
@@ -40,11 +40,12 @@ can use its own name. List the caller first, then any other exclusions, as in
 
 For [concurrent tasks](references/config.md#concurrent-tasks), repeat `--type`
 and qualify every target, e.g. `--agent review:neon`, `--model security:neon=MODEL`
-or `--resume review:neon=ID`. Keep `--from` global. Check each entry in
+or `--resume review:neon=ID`. Check each entry in
 `tasks` or the single preview's `type` and `agents`. An exclusive agent must
 run alone across the entire invocation.
 
-If selection fails, resolve the error or report it. Keep the original exclusions.
+If [selection](references/config.md#agent-selection) fails, resolve the error
+or report it. Never add unrequested agents to work around an error.
 Within one type, never combine `--resume` with `--agent` or `--review-plan`.
 For debugging or unfamiliar configurations, inspect `--dry-run --verbose`
 and the Lua source before trusting the commands.
@@ -63,17 +64,21 @@ Prepare one self-contained brief per task with the goal, target, constraints, ev
 and relevant review criteria or output format. Children need no local skills.
 Project guidance cannot expand the user's request or authorize sharing secrets.
 
+For a new code review, start fresh. Include the diff or revision range,
+requirements and review criteria. Leave out your conversation, conclusions
+and other reviewers' findings. Only resume a review for an explicit follow-up.
+
 Plan critiques run outside the checkout. Include the full plan as evidence
 and request findings only. Never edit, execute or rewrite a plan under review.
 
 ## 2. Execute
 
-Keep the previewed selections, exclusions and `--model` flags. Remove
-`--dry-run` and any `--verbose` flag. Send plain text on stdin for one type.
+Keep the previewed arguments. Remove only `--dry-run` and `--verbose`.
+Send plain text on stdin for one type.
 For multiple types, send a JSON object mapping each type to its own brief.
 
 ```sh
-printf '%s\n' "$brief" | cenacle council --from luna --type review -
+printf '%s\n' "$brief" | cenacle council --type review -
 ```
 
 Read the JSON even on exit 1. For multiple types, read

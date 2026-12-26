@@ -68,8 +68,7 @@ you want. For manual setup, follow the
    Antigravity, OpenCode and Claude Code. All CLI choices, flags and output
    formats live in Lua. You can add another CLI through configuration alone.
 3. List the agents for each task in `config.lua`. Run `cenacle validate`
-   and preview with your own agent name, for example
-   `cenacle council --from luna --type plan --dry-run`.
+   and preview the participants with `cenacle council --type plan --dry-run`.
 
 Here `deepseek` and `local_model` both use OpenCode. Each has a separate
 name, model and conversation. Replace the example model IDs with ones
@@ -159,7 +158,7 @@ return {
 }
 ```
 
-After applying exclusions and selections, Cenacle checks concurrency across
+After selecting agents, Cenacle checks concurrency across
 all requested types. If an exclusive agent would run alongside any other
 call, Cenacle rejects the entire request before launching any process. Select
 that agent alone with `--agent scanner` or resume it separately.
@@ -203,7 +202,7 @@ cenacle validate
 cenacle validate --config /path/to/config.lua
 ```
 
-Validation needs no caller, task or brief. It loads the same Lua files as
+Validation needs no task or brief. It loads the same Lua files as
 `council`, validates entries and checks executable paths and permissions for
 the merged roster, including resume and plan critique commands. No agent
 process starts. The documented factories check names and types of options.
@@ -229,7 +228,7 @@ each request. Both check the Lua configuration and launch no agents.
 | --- | --- | --- |
 | Configuration structure and command syntax | Yes | Yes |
 | Executable availability and sample hook responses | Yes | No |
-| Caller exclusions, selection and exclusive access | No | Yes |
+| Agent selection and exclusive access | No | Yes |
 | Requested resume IDs and resume support | No | Yes |
 
 Resume checks cover ID syntax and command preparation. Neither command
@@ -239,14 +238,14 @@ support or live response formats.
 ### Preview a request
 
 With the [review skill example](#use-a-skill-for-a-task), run
-`cenacle council --from luna --type review --dry-run` to see the recipients
+`cenacle council --type review --dry-run` to see the recipients
 and guidance for the parent.
 
 ```json
 {
   "type": "review",
   "skills": ["code-review"],
-  "agents": ["deepseek", "helium", "local_model"]
+  "agents": ["deepseek", "helium", "local_model", "luna"]
 }
 ```
 
@@ -254,9 +253,9 @@ The parent consults the listed `skills` locally and uses any `prompt` to
 prepare the brief. Unconfigured fields are omitted. The agent list contains
 only eligible names, sorted alphabetically.
 
-For debugging, run `cenacle council --from luna --type review --dry-run --verbose`.
-This keeps the same checks and returns the previous detailed JSON format,
-including caller, exclusions and an `agents` object keyed by name. Scripts
+For debugging, run `cenacle council --type review --dry-run --verbose`.
+This runs the same checks and returns an `agents` object
+keyed by name with the resolved execution details. Scripts
 that read `agents.<name>.argv` from previews should add `--verbose`.
 The flag requires `--dry-run`.
 
@@ -270,33 +269,41 @@ and the Lua source before dispatch. A preview cannot verify whether a
 command honors its permissions.
 Live calls can consume quota and send project material to external providers.
 
-```sh
-# Preview a plan critique excluding the caller luna and coauthor helium.
-cenacle council --from luna,helium --review-plan --dry-run
+By default, Cenacle asks every configured agent in the task. The parent needs
+no roster entry. A reviewer can use the same CLI and model as the parent
+in a fresh session. The parent supplies the diff or revision range,
+requirements and review criteria, leaving out its conversation and prior
+conclusions. It verifies and consolidates the replies.
 
-# Critique the plan with those same exclusions.
-cenacle council --from luna,helium --review-plan < PLAN.md
+```sh
+# Preview all configured reviewers, then send a diff.
+cenacle council --type review --dry-run
+git diff | cenacle council --type review
+
+# Pick exactly two reviewers.
+cenacle council --type review --agent luna --agent helium --dry-run
+git diff | cenacle council --type review --agent luna --agent helium
+
+# Ask DeepSeek to critique a plan written by Luna and Helium.
+cenacle council --review-plan --agent deepseek --dry-run
+cenacle council --review-plan --agent deepseek < PLAN.md
 
 # Ask helium for a draft.
-cenacle council --from luna --type plan --agent helium 'Plan the migration.'
-
-# Review code with everyone except deepseek. local_model is still eligible.
-git diff | cenacle council --from deepseek --type review
+cenacle council --type plan --agent helium 'Plan the migration.'
 
 # Use the custom type above.
-cenacle council --from luna --type release-notes < changes.txt
+cenacle council --type release-notes < changes.txt
 
 # Choose one of the two exclusive builders.
-cenacle council --from helium --type build --agent luna \
+cenacle council --type build --agent luna \
   'Add a regression test for a missing config file and run it.'
 ```
 
-List your own **agent name** first in `--from`. Repeat the flag, use commas,
-or set `CENACLE_FROM=luna,helium`. Flags replace the environment list.
-Every listed name is excluded even with `--agent` or `--resume`. The caller
-may be outside the roster, so verify the spelling and recipients in the
-preview. Names match exactly. For the example above, `--from opencode` would
-exclude neither `deepseek` nor `local_model`. To exclude both, list both.
+Repeat `--agent NAME` to choose exactly who runs. To skip someone, preview
+the roster and specify the remaining names. Preview the final selection
+before dispatch. Names match exactly, so `--agent local_model` runs only
+that agent even though `deepseek` also uses OpenCode. Unknown or duplicate
+targets stop the whole request before launch.
 
 The default type is `review`. The older `--role planner`, `--role reviewer`
 and `--role implementer` spellings also work.
@@ -308,13 +315,13 @@ recursive councils that inherit the environment.
 ### Run code and security reviews together
 
 With the [two-task example](skills/cenacle/references/config.md#concurrent-tasks),
-repeat `--type` to start both reviews in one council. The caller `astra`
-is excluded from both. Neon runs twice with separate briefs and sessions.
+repeat `--type` to start both reviews in one council. Astra and Neon each
+run twice with separate briefs and sessions.
 
 ```sh
-cenacle council --from astra --type review --type security --dry-run
+cenacle council --type review --type security --dry-run
 
-cenacle council --from astra --type review --type security - <<'JSON'
+cenacle council --type review --type security - <<'JSON'
 {
   "review": "Check for regressions. The cache key changed from (tenant, user) to user.",
   "security": "Check for data leaks. The cache uses user ID alone and IDs repeat across tenants."
@@ -328,13 +335,13 @@ each task's participants and optional guidance under `tasks`.
 
 With several types, qualify targets as `TYPE:NAME`. For example,
 `--agent review:neon` narrows only the code review. An override such as
-`--model security:neon=MODEL` changes only the security call. Keep
-`--from` unqualified. Read results under `tasks.review.agents.neon` and
+`--model security:neon=MODEL` changes only the security call.
+Read results under `tasks.review.agents.neon` and
 `tasks.security.agents.neon`, then use the corresponding session IDs
 for follow-ups.
 
 ```sh
-cenacle council --from astra --type review --type security \
+cenacle council --type review --type security \
   --resume review:neon=review-123 --resume security:neon=security-456 --dry-run
 ```
 
@@ -346,11 +353,11 @@ Keep the same agents and choose a different model for one or more of them.
 Substitute IDs available to each CLI.
 
 ```sh
-git diff | cenacle council --from luna --type review \
+git diff | cenacle council --type review \
   --model deepseek=provider/large --model local_model=local/small
 ```
 
-Helium still reviews with its default model. Each override applies only to
+Helium and Luna keep their default models. Each override applies only to
 this call. To keep it on a follow-up, repeat the flag with `--resume`.
 Use `--dry-run --verbose` to inspect the resolved arguments. See
 [model overrides](skills/cenacle/references/config.md#model-overrides) to
@@ -359,9 +366,9 @@ update existing Lua modules.
 ### Continue a planning session
 
 ```sh
-cenacle council --from luna --type plan 'Plan the migration.'
+cenacle council --type plan 'Plan the migration.'
 # Replace the example IDs with agents.<name>.session_id from the first report.
-cenacle council --from luna --type plan \
+cenacle council --type plan \
   --resume deepseek=abc-123 --resume helium=def-456 \
   'The maintenance window is now ten minutes. Revisit rollback.'
 ```
@@ -369,7 +376,7 @@ cenacle council --from luna --type plan \
 Each `--resume NAME=ID` selects one configured agent. Repeat it to continue
 several conversations in parallel. Only those names run. Keep the same
 project, type and account. The complete `resume` command must contain exactly
-one standalone `{session_id}` argument. Exclusions and concurrency checks still
+one standalone `{session_id}` argument. Concurrency checks still
 apply. Unknown names, unavailable resume commands and invalid IDs fail
 before dispatch. Missing or changed IDs in a resumable response fail that
 agent. A CLI may create a new conversation for an unknown ID, so pair each
@@ -403,14 +410,12 @@ Killing Cenacle itself with SIGKILL prevents cleanup. Inspect the
 working tree before retrying an interrupted implementation. Cenacle caps each
 output stream at 8 MiB per agent and never automatically retries.
 
-For one task, stdout contains a JSON report with the selected `type`,
-caller, exclusions and results keyed by agent name. Here is a successful
-code review with `--from luna --agent helium`.
+For one task, stdout contains a JSON report with the selected `type`
+and results keyed by agent name. Here is a successful
+code review with `--agent helium`.
 
 ```json
 {
-  "from": "luna",
-  "excluded_agents": ["luna"],
   "type": "review",
   "role": "reviewer",
   "task": "review_code",
@@ -465,8 +470,7 @@ needed CLIs. The live suite uses just three model selections.
 | `luna` | Codex | `gpt-6-luna` with `--effort low` |
 | `nixlab` | OpenCode | `nixlab-large/nixlab/large1#low`, configured in your OpenCode profile |
 
-The Rust driver is the caller, identified as `inventory-test`. The suite
-uses `--config` so personal Cenacle settings cannot add recipients. Every
+The suite uses `--config` so personal Cenacle settings cannot add recipients. Every
 run previews the selected agents, commands, models and concurrency before
 dispatch. Start with one scenario. Only the build scenario edits a checkout.
 
@@ -525,7 +529,7 @@ cargo test
 
 The Unix [end-to-end tests](tests/council.rs) run the binary in a temporary
 home and project with local stand-ins for the commands. They cover exact
-arguments, custom types, config merging, exclusions, parallelism, plan
+arguments, custom types, config merging, agent selection, parallelism, plan
 isolation, Lua limits, session continuity, signal cleanup and partial failures.
 A fifth stand-in uses a protocol defined solely in Lua. Default tests need no
 provider credentials, network access or paid model calls.
