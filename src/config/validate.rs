@@ -21,6 +21,8 @@ pub(super) struct Diagnostic {
     #[serde(skip_serializing_if = "Option::is_none")]
     agent: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) index: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     field: Option<&'static str>,
     pub(super) message: String,
 }
@@ -33,6 +35,7 @@ impl Diagnostic {
             file: None,
             kind: None,
             agent: None,
+            index: None,
             field: None,
             message,
         }
@@ -45,10 +48,10 @@ impl Diagnostic {
         }
     }
 
-    pub(super) fn at(mut self, file: &str, kind: &str, agent: &str) -> Self {
+    pub(super) fn at(mut self, file: &str, kind: &str, agent: Option<&str>) -> Self {
         self.file = Some(file.to_owned());
         self.kind = Some(kind.to_owned());
-        self.agent = Some(agent.to_owned());
+        self.agent = agent.map(str::to_owned);
         self
     }
 }
@@ -89,7 +92,7 @@ impl Agent {
     fn check(&mut self, kind: &str, name: &str, diagnostics: &mut Vec<Diagnostic>) {
         let mut report = |field, mut issue: Diagnostic| {
             issue.field = Some(field);
-            diagnostics.push(issue.at(&self.file, kind, name));
+            diagnostics.push(issue.at(&self.file, kind, Some(name)));
         };
         let mut check_command = |field, invocation: &Invocation, isolated| {
             let program = &invocation.argv[0];

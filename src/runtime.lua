@@ -58,7 +58,13 @@ for kind, group in pairs(roster) do
       metadata[kind][key] = false
     else
       local where = tostring(kind) .. "." .. tostring(key)
+      if type(key) == "number" then
+        where = tostring(kind) .. "[" .. tostring(key) .. "]"
+      end
       assert(type(entry) == "table", "expected a table for " .. where)
+      if type(entry.name) == "string" then
+        where = where .. " (" .. entry.name .. ")"
+      end
       local fields = {}
       for name, value in pairs(entry) do
         if name == "input" or name == "output" then

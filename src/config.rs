@@ -132,20 +132,11 @@ fn check_name(name: &str) -> Result<()> {
 }
 
 impl Entry {
-    fn resolve(
-        self,
-        file: &str,
-        kind: &str,
-        key: Value,
-        program: &Rc<Program>,
-    ) -> Result<(String, Agent)> {
-        let name = match (key.as_str(), self.name) {
-            (None, Some(name)) => name,
-            (Some(name), None) => name.to_owned(),
-            (None, None) => bail!("array entries require an explicit agent name"),
-            (Some(_), Some(_)) => bail!("use either a keyed entry or a named array entry"),
-        };
-        check_name(&name)?;
+    fn resolve(self, file: &str, kind: &str, key: Value, program: &Rc<Program>) -> Result<Agent> {
+        ensure!(
+            !key.is_string() || self.name.is_none(),
+            "use either a keyed entry or a named array entry"
+        );
         let command = Invocation::parse(self.command)?;
         let review_command = self.review_command.map(Invocation::parse).transpose()?;
         for filename in self.review_files.keys() {
@@ -170,22 +161,19 @@ impl Entry {
         // Keep the original Lua array index or map key for closures. Selection
         // and merging always use the explicit name, even after reordering.
         let hooks = (self.input || self.output).then(|| program.hooks(kind, key));
-        Ok((
-            name,
-            Agent {
-                file: file.to_owned(),
-                sample_events: self.sample_events,
-                command,
-                review_command,
-                resume,
-                hooks,
-                input: self.input,
-                output: self.output,
-                review_files: self.review_files,
-                instructions: self.instructions,
-                concurrency: self.concurrency,
-            },
-        ))
+        Ok(Agent {
+            file: file.to_owned(),
+            sample_events: self.sample_events,
+            command,
+            review_command,
+            resume,
+            hooks,
+            input: self.input,
+            output: self.output,
+            review_files: self.review_files,
+            instructions: self.instructions,
+            concurrency: self.concurrency,
+        })
     }
 }
 
@@ -450,44 +438,56 @@ impl Config {
             check_name(kind)?;
             let group = self.groups.entry(kind.clone()).or_default();
             let mut seen = BTreeSet::new();
-            let mut insert = |key: Value, value: &Value| -> Result<()> {
-                if let Some(name) = key.as_str() {
-                    check_name(name)?;
-                    // A tombstone or invalid replacement masks the inherited executable.
-                    group.remove(name);
-                    if value == false {
-                        return Ok(());
-                    }
+            let mut insert = |key: Value, name: Option<&str>, value: &Value| -> Result<()> {
+                let name = name.context("array entries require an explicit agent name (string)")?;
+                check_name(name)?;
+                ensure!(
+                    seen.insert(name.to_owned()),
+                    "duplicate agent {kind}.{name}"
+                );
+                // A removal or invalid replacement masks the inherited command.
+                group.remove(name);
+                if key.is_string() && value == false {
+                    return Ok(());
                 }
                 ensure!(
                     value.get("writes").is_none(),
                     "replace writes = true with concurrency = \"exclusive\" and omit writes = false"
                 );
-                let item: Entry = serde_json::from_value(value.clone())?;
-                let (name, agent) = item.resolve(file, kind, key, program)?;
-                ensure!(seen.insert(name.clone()), "duplicate agent {kind}.{name}");
-                group.insert(name, agent);
+                let item = Entry::deserialize(value)?;
+                let agent = item.resolve(file, kind, key, program)?;
+                group.insert(name.to_owned(), agent);
                 Ok(())
-            };
-            let mut record = |name: &str, err: anyhow::Error| {
-                let message =
-                    format!("invalid config {file}: invalid entry {kind}.{name}: {err:#}");
-                self.diagnostics
-                    .push(Diagnostic::error("invalid_entry", message).at(file, kind, name));
             };
             match entries {
                 Value::Object(map) => {
                     for (name, entry) in map {
-                        if let Err(e) = insert(json!(name), entry) {
-                            record(name, e);
+                        if let Err(err) = insert(json!(name), Some(name), entry) {
+                            let message = format!(
+                                "invalid config {file}: invalid entry {kind}.{name}: {err:#}"
+                            );
+                            self.diagnostics
+                                .push(Diagnostic::error("invalid_entry", message).at(
+                                    file,
+                                    kind,
+                                    Some(name),
+                                ));
                         }
                     }
                 }
                 Value::Array(list) => {
-                    for (index, entry) in list.iter().enumerate() {
-                        if let Err(e) = insert(json!(index + 1), entry) {
-                            let position = format!("[{}]", index + 1);
-                            record(entry["name"].as_str().unwrap_or(&position), e);
+                    for (i, entry) in list.iter().enumerate() {
+                        let index = i + 1;
+                        let name = entry.get("name").and_then(Value::as_str);
+                        if let Err(err) = insert(json!(index), name, entry) {
+                            let label = name.map(|n| format!(" ({n})")).unwrap_or_default();
+                            let message = format!(
+                                "invalid config {file}: invalid entry {kind}[{index}]{label}: {err:#}"
+                            );
+                            let mut issue =
+                                Diagnostic::error("invalid_entry", message).at(file, kind, name);
+                            issue.index = Some(index);
+                            self.diagnostics.push(issue);
                         }
                     }
                 }

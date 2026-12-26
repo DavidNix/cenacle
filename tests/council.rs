@@ -1325,6 +1325,10 @@ fn dry_run_validates_configuration_without_calling_hooks() {
             "output must be a function",
         ),
         (
+            r#"return {review = {{name = "luna", command = "codex", input = false}}}"#,
+            "review[1] (luna).input must be a function",
+        ),
+        (
             r#"return {plan = {one = {command = "codex", review_files = {["../outside"] = "unsafe"}}}}"#,
             "simple filename",
         ),
@@ -1739,6 +1743,105 @@ fn validate_collects_schema_and_executable_errors_across_tasks() {
         assert_eq!(issue["field"], field);
         assert!(issue["file"].as_str().unwrap().ends_with(".cenacle.lua"));
     }
+    f.no_calls();
+}
+
+#[test]
+fn array_overrides_resolve_each_hook_in_its_own_layer_and_task() {
+    let f = Fixture::new();
+    f.init();
+    let home = f.home.path().join(".config/cenacle");
+    fs::write(
+        home.join("commands/echo.lua"),
+        r#"return function(name, layer)
+            local id = layer .. "-" .. name
+            return {
+                name = name, command = "/bin/cat",
+                input = function(prompt) return { text = id .. " " .. prompt } end,
+                output = function(event) return { answer = event.text .. " " .. id } end,
+            }
+        end"#,
+    )
+    .unwrap();
+    fs::write(
+        home.join("config.lua"),
+        r#"local echo = require("commands.echo")
+        local luna, helium = echo("luna", "home"), echo("helium", "home")
+        return { plan = { luna, helium }, review = { helium, luna } }"#,
+    )
+    .unwrap();
+    f.configure(
+        r#"local echo = require("commands.echo")
+        return { review = { echo("luna", "project"), echo("local_model", "project") } }"#,
+    );
+    let run = |kind| report(f.council(&["--from", "parent", "--type", kind], "hi"), 0);
+    let review = run("review");
+    assert_eq!(review["agents"].as_object().unwrap().len(), 3);
+    for (name, layer) in [
+        ("luna", "project"),
+        ("local_model", "project"),
+        ("helium", "home"),
+    ] {
+        let id = format!("{layer}-{name}");
+        assert_eq!(review["agents"][name]["answer"], format!("{id} hi {id}"));
+    }
+    let plan = run("plan");
+    assert_eq!(plan["agents"].as_object().unwrap().len(), 2);
+    assert_eq!(plan["agents"]["luna"]["answer"], "home-luna hi home-luna");
+}
+
+#[test]
+fn validate_locates_bad_array_entries_without_inventing_agent_names() {
+    let f = Fixture::new();
+    f.init();
+    fs::write(
+        f.home.path().join(".config/cenacle/config.lua"),
+        r#"return {review = {{name = "luna", command = "stale-command"}}}"#,
+    )
+    .unwrap();
+    f.configure(
+        r#"return {
+            plan = {{name = "helium", command = "agy"}},
+            review = {
+                {command = "codex"},
+                {name = "luna", command = "codex", harness = "codex"},
+                {name = "helium", command = "agy"},
+                {name = "helium", command = "codex"},
+                {name = "bad name", command = "claude"},
+                {name = 5, command = "codex"},
+            },
+        }"#,
+    );
+    let validation = report(f.command().arg("validate").output().unwrap(), 1);
+    let issues = validation["diagnostics"].as_array().unwrap();
+    assert_eq!(issues.len(), 5, "{validation}");
+    for (issue, index) in issues.iter().zip([1, 2, 4, 5, 6]) {
+        assert_eq!(issue["type"], "review");
+        assert_eq!(issue["code"], "invalid_entry");
+        assert_eq!(issue["index"], index);
+    }
+    assert!(issues[0].get("agent").is_none());
+    assert!(issues[0]["message"].as_str().unwrap().contains("review[1]"));
+    assert_eq!(issues[1]["agent"], "luna");
+    assert!(issues[1]["message"].as_str().unwrap().contains("harness"));
+    assert!(
+        issues[2]["message"]
+            .as_str()
+            .unwrap()
+            .contains("duplicate agent")
+    );
+    assert!(issues[4].get("agent").is_none());
+    assert_eq!(validation["types"]["plan"], json!(["helium"]));
+    assert!(
+        !validation["types"]["review"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("luna"))
+    );
+    rejects(
+        f.council(&["--from", "outside", "--type", "plan"], "skip"),
+        "review[1]",
+    );
     f.no_calls();
 }
 
