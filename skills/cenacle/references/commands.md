@@ -1,23 +1,26 @@
 # Command recipes
 
-Copy each chosen block into the indicated file next to the [configuration](create-config.md).
-Each module returns a Lua function. Calling it with an options table produces
-one complete agent entry. The examples use read-only or planning modes by
-default. Use trusted model identifiers and verify flags with the installed
-CLI. Check both the initial and resumed argv after any change. In a task
-array, pass `name` to each factory. The factory returns the name with the
-command and hooks so the same module can supply multiple agents.
+Copy only the modules you need into `commands/` beside the
+[configuration](config.md#reusable-command-modules). Check the installed
+CLI's help and model list, then [validate and preview](config.md#validation)
+both the launch and resume commands. Each module returns a function that
+takes options and produces a complete agent entry. Pass a stable `name`
+for each array entry. Use trusted model IDs and keep credentials out of
+commands and sample events.
 
-Each factory accepts `concurrency = "exclusive"` or `"parallel"`. The
-Codex workspace-write and OpenCode build examples default to exclusive.
-The other examples default to parallel. Each factory calls
-`check_options(opts, schema)` before building its command. Keep the schema in
-sync when adding options. Use Lua assertions for supported values or model
-allowlists that you maintain locally. Each `sample_events` list represents
-one synthetic successful response for `cenacle validate`. Keep these examples
-free of secrets and real session IDs.
+- [Codex](#codex)
+- [Antigravity](#antigravity)
+- [OpenCode](#opencode)
+- [Claude Code](#claude-code)
+- [Adding a new CLI](#adding-a-new-cli)
 
-## commands/codex.lua
+The examples default to read-only or planning modes. Codex workspace writes
+and OpenCode builds default to exclusive execution. Pass `concurrency` to
+override a recipe's default.
+
+## Codex
+
+Save as `commands/codex.lua`.
 
 ```lua
 return function(opts)
@@ -60,7 +63,9 @@ end
 [Codex](https://developers.openai.com/codex/noninteractive/) uses a read-only
 sandbox for planning. Keep the sandbox option before the resume subcommand.
 
-## commands/agy.lua
+## Antigravity
+
+Save as `commands/agy.lua`.
 
 ```lua
 return function(opts)
@@ -100,7 +105,9 @@ end
 [Antigravity](https://antigravity.google/docs/cli/headless/) takes one JSON
 user event and emits a stream. The critique command adds deny rules.
 
-## commands/opencode.lua
+## OpenCode
+
+Save as `commands/opencode.lua`.
 
 ```lua
 return function(opts)
@@ -142,7 +149,9 @@ and policy support. The temporary policy denies tool use during plan critiques.
 The `agent` option below the task level selects OpenCode's native `plan` or
 `build` mode. Use `name` to identify the agent in Cenacle.
 
-## commands/claude.lua
+## Claude Code
+
+Save as `commands/claude.lua`.
 
 ```lua
 return function(opts)
@@ -171,13 +180,17 @@ end
 [Claude Code](https://code.claude.com/docs/en/cli-reference) returns a
 single JSON result here. The critique command turns off tools and persistence.
 
-## Add another command
+## Adding a new CLI
 
 Start from the provider's local headless help. Check how to read stdin, disable
 edits, select a model, start a persistent turn and resume a specific ID. Collect
-a small synthetic or recorded success, failure and follow-up. Test the hooks
-against a local stand-in. For a hypothetical JSON protocol, save the following
-as `commands/notes.lua` and use `require("commands.notes"){ name = "editor", model = "small" }`.
+a synthetic success, failure and follow-up. Keep the option schema in sync
+with the flags. Use synthetic session IDs in `sample_events`. Test input and
+output hooks against a local stand-in.
+
+For this hypothetical JSON protocol, save the module as `commands/notes.lua`.
+Use `require("commands.notes"){ name = "editor", model = "small" }` in a task
+array.
 
 ```lua
 return function(opts)

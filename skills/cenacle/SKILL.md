@@ -10,25 +10,12 @@ invoke this skill inside a delegated task (`CENACLE_CHILD=1`). Check
 `cenacle --version` first. If the CLI is missing, the installation command
 from a trusted Cenacle checkout is `cargo install --locked --path .`.
 
-## Initialize or update configuration
+## Configuration
 
-1. **Before running `cenacle init`**, read [Create a configuration](references/create-config.md).
-   Check existing personal and project files, the intended participants,
-   models and permissions. Preserve settings unrelated to the request.
-2. Read the relevant [command recipes](references/commands.md). For new
-   personal defaults, run `cenacle init`. It creates an empty
-   `~/.config/cenacle/config.lua` and `commands/` beside it. For project-only
-   setup, create `.cenacle.lua` directly in the project root.
-3. In that single config, list the named agents for each task, for example
-   `plan = { deepseek, helium, luna }`. Keep each agent's name stable across
-   tasks. Configure the full commands, permissions, hooks and any resume
-   commands using the guide. Create only the requested modules and entries.
-4. Run `cenacle validate` from the target project. Read the JSON diagnostics
-   on both success and failure. Resolve errors, review warnings and verify
-   the installed flags and models separately. Validation starts no agents.
-5. Preview each configured task with the actual caller. Verify recipients,
-   arguments and permissions. For setup-only requests, report paths,
-   validation and preview results, then stop.
+For a routine council, continue below. For configuration requests or setup
+errors, read [config.md](references/config.md). If configuration is missing,
+read its initialization steps before running `cenacle init`. Open
+[commands.md](references/commands.md) only for CLI-specific recipes.
 
 ## Run a council
 
@@ -61,8 +48,7 @@ from a trusted Cenacle checkout is `cargo install --locked --path .`.
    Lua functions in the source files. Project overrides can run arbitrary
    programs. Use only trusted commands appropriate to the user's request.
    Do not share secrets or send material outside the authorized
-   scope. If there is no eligible agent, report why. If configuration is
-   missing, follow the initialization steps above and repeat the preview.
+   scope. If there is no eligible agent, report why.
 4. Give all selected agents one self-contained brief via stdin. They cannot see
    this chat. Include the exact target, goals, constraints, relevant evidence
    and desired output. Plan reviews run outside the checkout. Include the

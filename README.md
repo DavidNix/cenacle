@@ -39,7 +39,7 @@ Claude Code. The CLI subcommand remains `cenacle council`.
 
 Ask `$cenacle initialize my config` and specify the agents, tasks and models
 you want. For manual setup, follow the
-[configuration guide](skills/cenacle/references/create-config.md).
+[configuration guide](skills/cenacle/references/config.md).
 
 1. Run `cenacle init` for new personal settings. It creates
    `~/.config/cenacle/config.lua` with empty `plan`, `review` and `build`
@@ -148,7 +148,7 @@ For an isolated roster, pass `--config FILE` to `cenacle council`. This loads
 only that file and its adjacent modules. Each CLI keeps its own account
 settings.
 
-For an existing installation, see the [migration guide](skills/cenacle/references/create-config.md#migration).
+For an existing installation, see the [migration guide](skills/cenacle/references/config.md#migration).
 Older Lua configs need the new `commands/` imports and explicit agent names.
 Discovery reports legacy YAML and JSONC files with no Lua replacement.
 
@@ -167,7 +167,7 @@ For example, passing `modle` in place of `model` reports an unknown option.
 
 Cenacle calls input hooks with a test prompt and runs output hooks against
 optional `sample_events` using the normal session decoder. The
-[configuration guide](skills/cenacle/references/create-config.md) shows how
+[configuration guide](skills/cenacle/references/config.md) shows how
 to supply samples. Without them, validation warns that the output hook
 remains untested.
 

@@ -20,7 +20,7 @@ pub fn install(dir: &Path, ids: &[&str]) {
     let modules = dir.join("commands");
     fs::create_dir_all(&modules).unwrap();
     for id in ids {
-        let code = code_after(reference, &format!("## commands/{id}.lua"));
+        let code = code_after(reference, &format!("`commands/{id}.lua`"));
         fs::write(modules.join(format!("{id}.lua")), code).unwrap();
     }
 }

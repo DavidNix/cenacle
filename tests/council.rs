@@ -13,6 +13,7 @@ use tempfile::TempDir;
 #[path = "support/recipes.rs"]
 mod recipes;
 
+const CONFIG_GUIDE: &str = include_str!("../skills/cenacle/references/config.md");
 const COMMANDS: [&str; 4] = ["codex", "claude", "agy", "opencode"];
 
 struct Fixture {
@@ -60,10 +61,9 @@ impl Fixture {
     }
 
     fn install_documented(&self) {
-        let guide = include_str!("../skills/cenacle/references/create-config.md");
         self.install_config(
             &["codex", "agy", "opencode"],
-            recipes::code_after(guide, "## Example config.lua"),
+            recipes::code_after(CONFIG_GUIDE, "## Example configuration"),
         );
     }
 
@@ -1501,8 +1501,7 @@ fn documented_config_selects_one_of_two_builders_after_exclusions() {
 fn documented_project_override_reuses_home_modules_and_can_shadow_them_locally() {
     let f = Fixture::new();
     f.install_documented();
-    let guide = include_str!("../skills/cenacle/references/create-config.md");
-    f.configure(recipes::code_after(guide, "## Project overrides"));
+    f.configure(recipes::code_after(CONFIG_GUIDE, "## Project overrides"));
     let preview = |kind| {
         report(
             f.council(&["--from", "parent", "--type", kind, "--dry-run"], ""),
