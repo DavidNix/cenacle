@@ -252,8 +252,10 @@ impl Inventory {
         );
         assert!(out.status.success(), "{out:?}");
         let report: Value = serde_json::from_slice(&out.stdout).unwrap();
-        assert_eq!(report["agents"].as_object().unwrap().len(), 1);
-        assert_eq!(report["agents"]["nixlab"]["status"], "selected");
+        assert_eq!(
+            report,
+            serde_json::json!({"type":"plan", "agents":["nixlab"]})
+        );
     }
 
     fn run(&self, args: &[&str], expected: &[&str], prompt: &str) -> Value {
@@ -273,7 +275,7 @@ impl Inventory {
 
     fn preview(&self, args: &[&str], expected: &[&str]) -> Value {
         let mut preview = args.to_vec();
-        preview.push("--dry-run");
+        preview.extend(["--dry-run", "--verbose"]);
         let agents = self.run(&preview, expected, "");
         for name in expected {
             let reply = &agents[*name];

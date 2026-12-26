@@ -62,11 +62,27 @@ struct Request {
     /// Continue only these named agents with their native IDs. Repeat for multiple agents
     #[arg(long, value_name="NAME=ID", conflicts_with_all=["agent","review_plan"])]
     resume: Vec<String>,
-    /// Show parent guidance and effective commands without reading stdin or launching agents
+    /// Validate the request and preview agent names without reading stdin or launching agents.
+    ///
+    /// The parent consults the listed skills and uses the optional prompt to prepare the brief.
+    /// Neither field is forwarded to children automatically.
+    /// Use 'cenacle validate' to check executables and exercise hooks with sample data.
     #[arg(long)]
     dry_run: bool,
+    /// Include commands, arguments, exclusions and execution settings in a --dry-run for debugging
+    #[arg(long, requires = "dry_run")]
+    verbose: bool,
     /// Self-contained task and context. Use - or omit it to read stdin
     brief: Option<String>,
+}
+
+#[derive(Serialize)]
+struct Preview<'a> {
+    #[serde(rename = "type")]
+    kind: &'a str,
+    #[serde(flatten)]
+    guidance: config::Guidance,
+    agents: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -175,6 +191,16 @@ async fn council(mut request: Request) -> Result<ExitCode> {
             Ok((name, call))
         })
         .collect::<Result<Vec<_>>>()?;
+    // Both preview formats use the exact calls prepared for execution.
+    if request.dry_run && !request.verbose {
+        let preview = Preview {
+            kind,
+            guidance: selection.guidance,
+            agents: calls.into_iter().map(|(name, _)| name).collect(),
+        };
+        println!("{}", serde_json::to_string_pretty(&preview)?);
+        return Ok(ExitCode::SUCCESS);
+    }
     // Preserve the conventional role and task labels for existing consumers.
     let (role, task) = match kind {
         "plan" if request.review_plan => ("planner", "review_plan"),

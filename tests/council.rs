@@ -81,6 +81,11 @@ impl Fixture {
         }
     }
 
+    fn verbose_preview(&self, args: &[&str]) -> Value {
+        let flags = [args, &["--dry-run", "--verbose"]].concat();
+        report(self.council(&flags, ""), 0)
+    }
+
     fn council(&self, args: &[&str], input: &str) -> Output {
         let mut child = self
             .command()
@@ -174,11 +179,67 @@ fn multi_agent_environment_and_explicit_override_work_in_preview() {
     cmd.env("CENACLE_FROM", "codex,claude,agy")
         .args(["council", "--dry-run"]);
     let env = report(cmd.output().unwrap(), 0);
-    assert_eq!(env["agents"].as_object().unwrap().len(), 1);
-    assert_eq!(env["agents"]["opencode"]["status"], "selected");
+    assert_eq!(env, json!({"type":"review", "agents":["opencode"]}));
     let explicit = report(cmd.args(["--from", "opencode,agy"]).output().unwrap(), 0);
-    assert_eq!(explicit["excluded_agents"], json!(["opencode", "agy"]));
-    assert_eq!(explicit["agents"].as_object().unwrap().len(), 2);
+    assert_eq!(
+        explicit,
+        json!({"type":"review", "agents":["claude", "codex"]})
+    );
+    let details = report(cmd.arg("--verbose").output().unwrap(), 0);
+    assert_eq!(details["excluded_agents"], json!(["opencode", "agy"]));
+    assert_eq!(details["agents"]["claude"]["status"], "selected");
+    assert_eq!(details["agents"]["codex"]["status"], "selected");
+    f.no_calls();
+}
+
+#[test]
+fn compact_and_debug_previews_apply_the_same_checks_without_running_hooks() {
+    let f = Fixture::new();
+    f.configure(
+        r#"return {
+            audit = {
+                skills = { "audit" },
+                agents = {
+                    { name = "one", command = "missing-tool", input = function() error("hook called") end },
+                    { name = "two", command = "codex", concurrency = "exclusive" },
+                },
+            },
+        }"#,
+    );
+    let args = ["--from", "parent", "--type", "audit", "--dry-run"];
+    for extra in [&[][..], &["--verbose"]] {
+        let flags = [&args[..], extra].concat();
+        rejects(f.council(&flags, ""), "exclusive");
+        rejects(
+            f.council(&[&flags[..], &["--resume", "one=id"]].concat(), ""),
+            "no session configured",
+        );
+        let preview = report(
+            f.council(&[&flags[..], &["--agent", "one"]].concat(), ""),
+            0,
+        );
+        if extra.is_empty() {
+            assert_eq!(
+                preview,
+                json!({"type":"audit","skills":["audit"],"agents":["one"]})
+            );
+        } else {
+            assert_eq!(preview["agents"]["one"]["argv"], json!(["missing-tool"]));
+        }
+    }
+    let config = report(f.command().arg("validate").output().unwrap(), 1);
+    assert_eq!(config["diagnostics"][0]["code"], "executable_unavailable");
+    assert_eq!(config["diagnostics"][1]["code"], "invalid_input");
+    f.no_calls();
+}
+
+#[test]
+fn verbose_requires_a_dry_run() {
+    let f = Fixture::new();
+    f.configure(r#"return {review = {{name = "one", command = "codex"}}}"#);
+    let out = f.council(&["--from", "parent", "--verbose", "review"], "");
+    assert_eq!(out.status.code(), Some(2));
+    rejects(out, "--dry-run");
     f.no_calls();
 }
 
@@ -317,7 +378,7 @@ fn preview_uses_environment_and_nearest_config_without_launching_anything() {
     let result = report(
         f.command()
             .env("CENACLE_FROM", "agy,opencode")
-            .args(["council", "--role", "planner", "--dry-run"])
+            .args(["council", "--role", "planner", "--dry-run", "--verbose"])
             .output()
             .unwrap(),
         0,
@@ -481,13 +542,7 @@ fn plan_review_reuses_planners_and_keeps_relative_writes_out_of_the_project() {
 fn preview_and_validation_never_fall_back_to_code_review_or_implementation() {
     let f = Fixture::new();
     f.install_panel();
-    let preview = report(
-        f.council(
-            &["--from", "codex,claude", "--review-plan", "--dry-run"],
-            "",
-        ),
-        0,
-    );
+    let preview = f.verbose_preview(&["--from", "codex,claude", "--review-plan"]);
     assert_eq!(preview["task"], "review_plan");
     assert_eq!(preview["agents"].as_object().unwrap().len(), 2);
     assert_eq!(preview["agents"]["agy"]["status"], "selected");
@@ -700,9 +755,7 @@ fn custom_type_runs_exact_argv_as_previewed_with_no_shell_or_hidden_flags() {
         "--agent",
         "skeptic",
     ];
-    let mut preview = options.to_vec();
-    preview.push("--dry-run");
-    let selected = report(f.council(&preview, ""), 0);
+    let selected = f.verbose_preview(&options);
     assert_eq!(selected["type"], "threat-model");
     let call = &selected["agents"]["skeptic"];
     assert_eq!(call["command"], command);
@@ -792,12 +845,7 @@ fn merge_is_scoped_to_the_type_and_replaces_whole_invocations() {
     review = { claude = false, external = { command = "claude --print" } },
     qa = { claude = { command = "claude -p" } },
 }"#);
-    let preview = |kind| {
-        report(
-            f.council(&["--from", "codex", "--type", kind, "--dry-run"], ""),
-            0,
-        )
-    };
+    let preview = |kind| f.verbose_preview(&["--from", "codex", "--type", kind]);
     let drafting = preview("plan");
     let plans = drafting["agents"].as_object().unwrap();
     assert_eq!(plans.len(), 3);
@@ -813,10 +861,7 @@ fn merge_is_scoped_to_the_type_and_replaces_whole_invocations() {
         ])
     );
     assert!(plans["claude"].get("instructions").is_none());
-    let critique = report(
-        f.council(&["--from", "codex", "--review-plan", "--dry-run"], ""),
-        0,
-    );
+    let critique = f.verbose_preview(&["--from", "codex", "--review-plan"]);
     assert_eq!(
         critique["agents"]["claude"]["argv"],
         plans["claude"]["argv"]
@@ -854,31 +899,11 @@ fn exclusive_agent_must_run_alone_after_selection_in_any_task_type() {
         );
     }
     f.no_calls();
-    let single = report(
-        f.council(
-            &[
-                "--from",
-                "agy",
-                "--type",
-                "audit",
-                "--agent",
-                "scanner",
-                "--dry-run",
-            ],
-            "",
-        ),
-        0,
-    );
+    let single = f.verbose_preview(&["--from", "agy", "--type", "audit", "--agent", "scanner"]);
     let scanner = &single["agents"]["scanner"];
     assert_eq!(scanner["concurrency"], "exclusive");
     assert!(scanner.get("writes").is_none());
-    let other = report(
-        f.council(
-            &["--from", "agy,scanner", "--type", "audit", "--dry-run"],
-            "",
-        ),
-        0,
-    );
+    let other = f.verbose_preview(&["--from", "agy,scanner", "--type", "audit"]);
     assert_eq!(other["agents"]["other"]["concurrency"], "parallel");
     let run = report(
         f.council(&["--from", "other", "--type", "audit", "work"], ""),
@@ -899,7 +924,7 @@ fn exclusive_planner_can_critique_with_read_only_settings_in_isolation() {
     "#,
     );
     let args = ["--from", "agy", "--review-plan", "--agent", "analyst"];
-    let preview = report(f.council(&[&args[..], &["--dry-run"]].concat(), ""), 0);
+    let preview = f.verbose_preview(&args);
     let agent = &preview["agents"]["analyst"];
     assert_eq!(agent["concurrency"], "exclusive");
     assert_eq!(agent["isolated"], true);
@@ -1055,7 +1080,7 @@ return { writing = { editor = notes, other = { command = "codex exec" } } }
         "--resume",
         "editor=story-123",
     ];
-    let preview = report(f.council(&[&args[..], &["--dry-run"]].concat(), ""), 0);
+    let preview = f.verbose_preview(&args);
     assert_eq!(
         preview["agents"]["editor"]["argv"],
         json!(["notes", "reopen", "two words", "story-123", "--quiet"])
@@ -1286,12 +1311,7 @@ Flag untested assumptions.]]) },
 }
 "#,
     );
-    let preview = |kind| {
-        report(
-            f.council(&["--from", "agy", "--type", kind, "--dry-run"], ""),
-            0,
-        )
-    };
+    let preview = |kind| f.verbose_preview(&["--from", "agy", "--type", kind]);
     let review = preview("review");
     assert!(review["agents"].get("claude").is_none());
     assert_eq!(
@@ -1357,7 +1377,7 @@ fn dry_run_validates_configuration_without_calling_hooks() {
         output = function() error("ran output") end,
     }}}"#,
     );
-    let preview = report(f.council(&["--from", "agy", "--dry-run"], ""), 0);
+    let preview = f.verbose_preview(&["--from", "agy"]);
     assert_eq!(preview["agents"]["one"]["input"], true);
     assert_eq!(preview["agents"]["one"]["output"], true);
     let result = report(f.council(&["--from", "agy", "hello"], ""), 1);
@@ -1420,10 +1440,7 @@ return {review = {
 fn no_resume_or_session_leak_from_an_isolated_plan_review() {
     let f = Fixture::new();
     f.install_panel();
-    let preview = report(
-        f.council(&["--from", "codex", "--review-plan", "--dry-run"], ""),
-        0,
-    );
+    let preview = f.verbose_preview(&["--from", "codex", "--review-plan"]);
     let result = report(
         f.council(&["--from", "codex", "--review-plan"], "Full plan"),
         0,
@@ -1444,7 +1461,12 @@ fn explicit_config_bypasses_both_rosters_and_never_falls_back() {
         r#"return {review = {only = {command = "codex exec"}}}"#,
     )
     .unwrap();
-    let preview = |file| f.council(&["--config", file, "--from", "agy", "--dry-run"], "");
+    let preview = |file| {
+        f.council(
+            &["--config", file, "--from", "agy", "--dry-run", "--verbose"],
+            "",
+        )
+    };
     let result = report(preview("../isolated.lua"), 0);
     assert_eq!(result["agents"].as_object().unwrap().len(), 1);
     assert_eq!(result["agents"]["only"]["argv"][0], "codex");
@@ -1483,8 +1505,18 @@ Use file references.]],
     let fresh = ["--from", "other", "--agent", "luna"];
     let resume = ["--from", "other", "--resume", "luna=codex-111"];
     for args in [fresh, resume] {
-        let preview = report(f.council(&[&args[..], &["--dry-run"]].concat(), ""), 0);
-        assert_eq!(preview["skills"], json!(["code-review", "team:api-check"]));
+        let summary = report(f.council(&[&args[..], &["--dry-run"]].concat(), ""), 0);
+        assert_eq!(
+            summary,
+            json!({
+                "type": "review",
+                "skills": ["code-review", "team:api-check"],
+                "prompt": "Check failed reservations.\nUse file references.",
+                "agents": ["luna"]
+            })
+        );
+        let preview = f.verbose_preview(&args);
+        assert_eq!(preview["skills"], summary["skills"]);
         assert_eq!(
             preview["prompt"],
             "Check failed reservations.\nUse file references."
@@ -1498,12 +1530,12 @@ Use file references.]],
         f.council(&["--from", "other", "--type", "plan", "--dry-run"], ""),
         0,
     );
-    assert!(plan.get("prompt").is_none() && plan.get("skills").is_none());
+    assert_eq!(plan, json!({"type":"plan", "agents":["luna"]}));
     let critique = report(
         f.council(&["--from", "other", "--review-plan", "--dry-run"], ""),
         0,
     );
-    assert!(critique.get("prompt").is_none() && critique.get("skills").is_none());
+    assert_eq!(critique, plan);
     f.no_calls();
 
     for args in [fresh, resume] {
@@ -1541,7 +1573,7 @@ fn task_guidance_merges_by_field_and_can_be_cleared_without_changing_agents() {
     };
     f.configure(r#"return { audit = { {name = "two", command = "claude"} } }"#);
     let inherited = preview();
-    assert_eq!(inherited["agents"].as_object().unwrap().len(), 2);
+    assert_eq!(inherited["agents"], json!(["one", "two"]));
     assert_eq!(inherited["prompt"], "Check ledger ordering.");
     assert_eq!(inherited["skills"], json!(["ledger"]));
 
@@ -1549,7 +1581,7 @@ fn task_guidance_merges_by_field_and_can_be_cleared_without_changing_agents() {
     let changed = preview();
     assert_eq!(changed["skills"], json!(["payments"]));
     assert_eq!(changed["prompt"], inherited["prompt"]);
-    assert_eq!(changed["agents"]["one"], inherited["agents"]["one"]);
+    assert_eq!(changed["agents"], json!(["one"]));
     f.configure(r#"return { audit = { prompt = "Check refunds.", skills = {}, agents = {} } }"#);
     let prompt_only = preview();
     assert!(prompt_only.get("skills").is_none());
@@ -1608,7 +1640,7 @@ fn legacy_agent_keys_are_still_unambiguous_in_a_task() {
         skills = {command = "opencode"},
     }}"#,
     );
-    let preview = report(f.council(&["--from", "outside", "--dry-run"], ""), 0);
+    let preview = f.verbose_preview(&["--from", "outside"]);
     assert!(preview.get("prompt").is_none() && preview.get("skills").is_none());
     assert_eq!(preview["agents"]["agents"]["argv"][0], "codex");
     assert_eq!(preview["agents"]["prompt"]["argv"][0], "agy");
@@ -1646,17 +1678,14 @@ fn expanded_tasks_preserve_selection_overrides_and_lua_hooks() {
         json!({"plan":["helium","luna"],"review":["luna"]})
     );
     assert_eq!(result["diagnostics"], json!([]));
-    let preview = report(f.council(&["--from", "parent", "--dry-run"], ""), 0);
+    let preview = f.verbose_preview(&["--from", "parent"]);
     assert!(
         preview["agents"]["luna"]["command"]
             .as_str()
             .unwrap()
             .contains("--model local")
     );
-    let critique = report(
-        f.council(&["--from", "luna", "--review-plan", "--dry-run"], ""),
-        0,
-    );
+    let critique = f.verbose_preview(&["--from", "luna", "--review-plan"]);
     assert_eq!(critique["skills"], json!(["planning"]));
     assert_eq!(critique["agents"]["helium"]["isolated"], true);
     f.no_calls();
@@ -1675,9 +1704,10 @@ fn documented_skills_need_no_prompt_or_child_installation() {
         recipes::code_after(CONFIG_GUIDE, "## Parent guidance"),
     );
     let preview = report(f.council(&["--from", "helium", "--dry-run"], ""), 0);
-    assert_eq!(preview["skills"], json!(["code-review"]));
-    assert!(preview.get("prompt").is_none());
-    assert_eq!(preview["agents"].as_object().unwrap().len(), 1);
+    assert_eq!(
+        preview,
+        json!({"type":"review","skills":["code-review"],"agents":["luna"]})
+    );
     f.no_calls();
 
     let brief = "Check correctness and completeness. Rank issues by severity.";
@@ -1703,7 +1733,11 @@ fn documented_config_selects_one_of_two_builders_after_exclusions() {
     );
     let preview = |from, extra: &[&str]| {
         f.council(
-            &[&["--from", from, "--type", "build", "--dry-run"][..], extra].concat(),
+            &[
+                &["--from", from, "--type", "build", "--dry-run", "--verbose"][..],
+                extra,
+            ]
+            .concat(),
             "",
         )
     };
@@ -1737,12 +1771,7 @@ fn documented_project_override_reuses_home_modules_and_can_shadow_them_locally()
     let f = Fixture::new();
     f.install_documented();
     f.configure(recipes::code_after(CONFIG_GUIDE, "## Project overrides"));
-    let preview = |kind| {
-        report(
-            f.council(&["--from", "parent", "--type", kind, "--dry-run"], ""),
-            0,
-        )
-    };
+    let preview = |kind| f.verbose_preview(&["--from", "parent", "--type", kind]);
     let plan = preview("plan");
     assert!(
         plan["agents"]["luna"]["command"]
@@ -2220,7 +2249,7 @@ printf '{"type":"text","sessionID":"%s","part":{"text":"%s %s"}}\n' "$id" "$turn
     let preview = report(
         f.command()
             .env("CENACLE_FROM", "deepseek")
-            .args(["council", "--dry-run"])
+            .args(["council", "--dry-run", "--verbose"])
             .output()
             .unwrap(),
         0,
