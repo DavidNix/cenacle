@@ -3,7 +3,12 @@
 Cenacle is a Rust CLI for coordinating headless coding agents. The invoking
 agent owns the conversation and synthesizes the results.
 
-- Keep one skill named `cenacle`.
+- Preserve progressive disclosure in one installable skill named `cenacle`.
+  Keep everyday coordination in `SKILL.md`. Put setup, configuration and
+  troubleshooting in `references/config.md` and complete CLI recipes in
+  `references/commands.md`. Link to details where needed so users can
+  install once and agents can load only what the task requires. Extend
+  this skill without requiring users to install additional skills.
 - Use one task-first Lua configuration. Each task type lists agents in
   an array. Give each agent an explicit, stable `name`. Reuse that name
   across tasks even when the commands differ. Use `plan`, `review` and
@@ -17,8 +22,8 @@ agent owns the conversation and synthesizes the results.
   changes. Run complete commands without injecting flags.
 - Merge home and project configurations by task type and agent name.
   Keep `cenacle init` generic. It creates an empty roster and `commands/`
-  for optional Lua modules. Keep the skill to Markdown with setup and
-  command references. Exercise its recipes in offline tests.
+  for optional Lua modules. Keep the skill Markdown-only and exercise
+  its recipes in offline tests.
 - Use native headless plan mode for planners whenever available. Otherwise
   use a read-only sandbox with planning instructions.
 - Creating a plan and reviewing an existing plan use the same planners.
