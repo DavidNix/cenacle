@@ -440,6 +440,28 @@ Exit 0 means all selected calls succeeded or a preview succeeded.
 Exit 1 can include partial results, so read stdout even on failure. Setup errors
 go to stderr without a report. Invalid CLI syntax exits 2.
 
+## Antigravity E2E suite
+
+The [Neon tests](tests/neon.rs) exercise the published Lua recipe in a
+temporary repository and a linked worktree. Planning and reviews must
+quote unique markers on both sides of a real Git diff. A resumed planner
+must recall its previous marker and read a changed diff under the same
+session ID. The suite also checks isolated plan critique, independent and
+concurrent code and security reviews, and unchanged checkout contents.
+
+```sh
+# Offline with Node and Git. The stand-in checks the permission settings.
+cargo test --test neon
+
+# Live with an authenticated agy and access to both Neon models.
+# Runs up to 14 billable turns. Each call gets a verbose preview first.
+cargo test --test neon -- --ignored --nocapture --test-threads=1
+```
+
+To run one live case, add a name such as `linked::plan_and_resume` before
+the `--`. The live suite sends only disposable fixture prompts. The offline
+stand-in cannot verify OS sandbox enforcement or provider session storage.
+
 ## Inventory E2E suite
 
 [Inventory](examples/inventory/README.md) is a dependency-free JavaScript shop

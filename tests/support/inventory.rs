@@ -20,35 +20,9 @@ const ORACLE: &str = concat!(
     "/tests/fixtures/inventory/regression.test.js"
 );
 
-fn checked(cmd: &mut Command) -> String {
-    let result = cmd
-        .output()
-        .unwrap_or_else(|e| panic!("running {cmd:?}: {e}"));
-    assert!(result.status.success(), "{cmd:?}: {result:?}");
-    String::from_utf8(result.stdout).unwrap()
-}
-
-fn git(dir: &Path, args: &[&str]) -> String {
-    checked(
-        Command::new("git")
-            .current_dir(dir)
-            .env_clear()
-            .env("PATH", std::env::var_os("PATH").unwrap())
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .args([
-                "-c",
-                "user.name=Inventory Test",
-                "-c",
-                "user.email=inventory@example.invalid",
-                "-c",
-                "core.hooksPath=/dev/null",
-                "-c",
-                "core.fsmonitor=false",
-            ])
-            .args(args),
-    )
-}
+#[path = "repo.rs"]
+mod repo;
+use repo::{checked, git};
 
 fn stand_ins(root: &Path, node: &Path) -> PathBuf {
     let bin = root.join("bin");
