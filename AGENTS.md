@@ -48,6 +48,8 @@ agent owns the conversation and synthesizes the results.
   retains each native session ID and explicitly selects agents to resume.
 - Exercise the CLI end to end with local stand-ins. Default tests must
   run without paid calls, credentials, or network access.
+- Prefer `proptest` property tests where broad input coverage adds value.
+  Keep them fast and offline.
 - Before every push to `main`, bump Cenacle's package version in `Cargo.toml`
   and update `Cargo.lock`. Verify the new version is higher than the one on
   `origin/main`. Stay on `0.x.y` until a 1.0 release is explicitly requested.
