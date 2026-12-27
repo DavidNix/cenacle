@@ -383,7 +383,7 @@ fn antigravity_only_grants_registered_worktrees_read_access_to_their_common_dir(
     assert!(permission(&args).is_null());
     fs::write(admin.join("gitdir"), "../../../../repo/.git\n").unwrap();
     let path = common.canonicalize().unwrap();
-    let expected = json!([format!("read_file({})", path.display())]);
+    let expected = json!(["read_file(.git)", format!("read_file({})", path.display())]);
     assert_eq!(permission(&args), expected);
     assert_eq!(
         permission(&["--type", "plan", "--resume", "agy=id"]),
@@ -410,12 +410,39 @@ fn antigravity_preserves_an_explicit_auto_builder() {
     let f = Fixture::new();
     f.install_config(&["agy"], r#"local agy = require("commands.agy")
         return { build = { agy { name = "orchestrator", mode = "auto", concurrency = "exclusive" } } }"#);
-    let preview = f.verbose_preview(&["--type", "build", "--agent", "orchestrator"]);
-    let call = &preview["agents"]["orchestrator"];
-    assert_eq!(call["concurrency"], "exclusive");
-    let command = call["command"].as_str().unwrap();
-    assert!(command.contains("--mode auto"));
-    assert!(!command.contains("--settings"));
+    let check = || {
+        let preview = f.verbose_preview(&["--type", "build", "--agent", "orchestrator"]);
+        let call = &preview["agents"]["orchestrator"];
+        assert_eq!(call["concurrency"], "exclusive");
+        let args = call["argv"].as_array().unwrap();
+        assert!(args.contains(&json!("--sandbox")));
+        assert!(args.contains(&json!("--disable-slash-commands")));
+        let mode_idx = args.iter().position(|a| a == "--mode").unwrap() + 1;
+        assert_eq!(args[mode_idx], "auto");
+        let settings_idx = args.iter().position(|a| a == "--settings").unwrap() + 1;
+        serde_json::from_str::<Value>(args[settings_idx].as_str().unwrap()).unwrap()
+    };
+    assert_eq!(check(), json!({"toolPermission": "proceed-in-sandbox"}));
+    let common = f.home.path().join("shared/.git");
+    let admin = common.join("worktrees/repo");
+    fs::create_dir_all(&admin).unwrap();
+    fs::create_dir(common.join("objects")).unwrap();
+    fs::write(common.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+    fs::write(
+        f.project.join(".git"),
+        "gitdir: ../shared/.git/worktrees/repo\n",
+    )
+    .unwrap();
+    fs::write(admin.join("commondir"), "../..\n").unwrap();
+    fs::write(admin.join("gitdir"), "../../../../repo/.git\n").unwrap();
+    let path = common.canonicalize().unwrap();
+    assert_eq!(
+        check(),
+        json!({
+            "toolPermission": "proceed-in-sandbox",
+            "permissions": { "allow": ["read_file(.git)", format!("read_file({})", path.display())] },
+        })
+    );
     f.no_calls();
 }
 

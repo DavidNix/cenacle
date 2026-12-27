@@ -8,7 +8,7 @@ in use. It starts no agents. If no config exists, start with
 
 | Goal | Start here |
 | --- | --- |
-| Set up a new roster | [Example configuration](#example-configuration) and [command recipes](commands.md) |
+| Set up a new roster | [Example configuration](#example-configuration), [command recipes](commands.md) and per-CLI guides under `references/harnesses/` |
 | Change a project without affecting others | [Locations](#configuration-locations-and-precedence) and [project overrides](#project-overrides) |
 | Add a task or agent | [Task types](#task-types), [agent definitions](#defining-agents) and [agent selection](#agent-selection) |
 | Use a skill or prompt for a task | [Parent guidance](#parent-guidance) |
@@ -43,7 +43,10 @@ bypasses discovery of the home and project files.
    project root and skip `init`.
 4. Write only the requested entries. Define complete commands inline or
    copy the required [command recipes](commands.md) into `commands/` beside
-   the file. Adapt flags to the installed versions.
+   the file. Check the matching guide under `references/harnesses/`
+   ([agy](harnesses/agy.md), [codex](harnesses/codex.md),
+   [opencode](harnesses/opencode.md), [claude](harnesses/claude.md)) and adapt
+   flags to the installed versions.
 5. [Validate and preview](#validation) from the target project.
    For setup-only requests, report the paths, validation findings and
    preview results, then stop before dispatching any agents.
@@ -513,7 +516,7 @@ siblings. If there is no report, check Cenacle's own stderr.
 
 | Symptom | Next check |
 | --- | --- |
-| `Antigravity denied command (Bash)` | Headless calls cannot approve prompts. Check the [recipe](commands.md#antigravity), sandbox availability and shared Git path. Keep plan critiques tool-free. |
+| `Antigravity denied command (Bash)` | Headless calls cannot approve prompts. Check the [recipe](commands.md#antigravity), [harnesses/agy.md](harnesses/agy.md), sandbox availability and shared Git path. Keep plan critiques tool-free. |
 | Timeout or exit 124 | Check the agent's deadline (such as `agy --print-timeout`) and any outer wrapper. Cenacle waits indefinitely. Confirm whether the previous turn finished before retrying. |
 | Empty response or no answer from the output hook | Check stderr, denied tools, the final event and the recipe's output format. An incomplete review cannot establish that there are no findings. |
 | `listen tcp ... bind: operation not permitted` | The CLI could not start its local listener. Check the host's loopback permissions before investigating authentication or model access. |

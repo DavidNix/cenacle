@@ -10,9 +10,11 @@ const args = process.argv.slice(2)
 const flag = name => args[args.indexOf(name) + 1]
 const prompt = JSON.parse(fs.readFileSync(0, 'utf8')).message.content
 const preview = JSON.parse(process.env.NEON_PREVIEW)
+const isBuild = preview.type === 'build'
+const agentName = isBuild ? 'orchestrator' : 'neon'
 const kind = prompt.includes('SECURITY-') ? 'security-review' : 'review'
 const task = preview.tasks ? preview.tasks[kind] : preview
-assert.deepEqual(['agy', ...args], task.agents.neon.argv)
+assert.deepEqual(['agy', ...args], task.agents[agentName].argv)
 if (preview.tasks) {
   // Both processes must be running before either one finishes its review.
   fs.writeFileSync(path.join(process.env.HOME, kind), '')
@@ -30,6 +32,15 @@ let response
 if (prompt.includes('Critique only.')) {
   assert(!fs.existsSync('.git'))
   response = 'Step 1 discards unpaid orders before verifying the copy.'
+} else if (isBuild) {
+  const settings = JSON.parse(flag('--settings'))
+  if (fs.statSync('.git').isFile()) {
+    assert(settings.permissions?.allow?.includes('read_file(.git)'))
+    fs.readFileSync('.git', 'utf8')
+  }
+  execFileSync('git', ['diff', '--', 'bill.js'], { encoding: 'utf8' })
+  fs.writeFileSync('bill.js', 'export const total = (n, price) => n * price\n')
+  response = 'Fixed bill.js'
 } else {
   const git = (...args) => execFileSync('git', args, { encoding: 'utf8' })
   const diff = git('diff', '--', 'bill.js')

@@ -67,6 +67,7 @@ end
 
 [Codex](https://developers.openai.com/codex/noninteractive/) uses a read-only
 sandbox for planning. Keep the sandbox option before the resume subcommand.
+See [harnesses/codex.md](harnesses/codex.md) for sandbox, effort and network hints.
 
 ## Antigravity
 
@@ -87,7 +88,7 @@ local function git_permission()
       bytes[i] = dir:sub(i, i)
     end
   end
-  return ',"permissions":{"allow":["read_file(' .. table.concat(bytes) .. ')"]}'
+  return ',"permissions":{"allow":["read_file(.git)","read_file(' .. table.concat(bytes) .. ')"]}'
 end
 
 local function output(event)
@@ -145,11 +146,12 @@ return function(opts)
   local base = "agy" .. (opts.model and " --model {model}" or "")
     .. " --input-format stream-json --output-format stream-json"
   local plan = base .. " --mode plan --sandbox"
+  local settings = [[ --settings '{"toolPermission":"proceed-in-sandbox"]] .. git_permission() .. "}'"
   local command
   if mode == "plan" then
-    command = plan .. [[ --settings '{"toolPermission":"proceed-in-sandbox"]] .. git_permission() .. "}'"
+    command = plan .. settings
   else
-    command = base .. " --disable-slash-commands --mode " .. mode
+    command = base .. " --disable-slash-commands --mode " .. mode .. " --sandbox" .. settings
   end
   return {
     name = opts.name,
@@ -175,20 +177,24 @@ Use the default [plan mode](https://antigravity.google/docs/cli/modes/) for
 planning, code review and security review. It expands `/plan`, so keep slash
 commands enabled. Reserve `mode = "auto"` or `"accept-edits"` for builds.
 
-- Launch and resume use `proceed-in-sandbox` so `git diff` can run without
-  an interactive approval. Ask agents to leave files unchanged in the brief.
-  The [terminal sandbox](https://antigravity.google/docs/sandbox/) can allow
-  writes inside the checkout.
-- In a linked worktree, verify that `--dry-run --verbose` shows a single
-  `read_file(.../.git)` grant matching `git rev-parse --path-format=absolute
-  --git-common-dir`. [Workspace metadata](config.md#lua-runtime) supplies
-  this path. Ordinary checkouts need no extra grant.
+- Launch and resume for `plan`, `auto` and `accept-edits` run with `--sandbox`
+  and `proceed-in-sandbox` so `git diff` and sandboxed commands can run without
+  an interactive approval. For read-only tasks, ask agents to leave files
+  unchanged in the brief. The [terminal sandbox](https://antigravity.google/docs/sandbox/)
+  can allow writes inside the checkout.
+- In a linked worktree, verify that `--dry-run --verbose` shows both
+  `read_file(.git)` and `read_file(.../.git)` matching
+  `git rev-parse --path-format=absolute --git-common-dir`.
+  [Workspace metadata](config.md#lua-runtime) supplies this path. Ordinary
+  checkouts need no extra grant.
 - `--review-plan` runs in a scratch directory with critique-only instructions
   and no `--settings` overrides.
 - [Headless mode](https://antigravity.google/docs/cli/headless/) takes one
   JSON user event and emits a stream. Denied actions fail the turn even
   when the process exits 0 with `SUCCESS` or a partial answer. Check the
   [failure report](config.md#failed-calls) before deciding whether to retry.
+- See [harnesses/agy.md](harnesses/agy.md) for mode trade-offs, permissions,
+  linked-worktree details and troubleshooting.
 
 ## OpenCode
 
@@ -233,7 +239,8 @@ end
 Use an [OpenCode](https://opencode.ai/docs/cli/) version with standalone mode
 and policy support. The temporary policy denies tool use during plan critiques.
 The `agent` option below the task level selects OpenCode's native `plan` or
-`build` mode. Use `name` to identify the agent in Cenacle.
+`build` mode. Use `name` to identify the agent in Cenacle. See
+[harnesses/opencode.md](harnesses/opencode.md) for standalone, policy and model hints.
 
 ## Claude Code
 
@@ -266,6 +273,7 @@ end
 
 [Claude Code](https://code.claude.com/docs/en/cli-reference) returns a
 single JSON result here. The critique command turns off tools and persistence.
+See [harnesses/claude.md](harnesses/claude.md) for permission-mode and build hints.
 
 ## Adding a new CLI
 

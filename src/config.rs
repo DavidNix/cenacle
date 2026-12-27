@@ -940,7 +940,11 @@ mod tests {
             good in valid_git_dir(),
             bad in unsafe_git_dir(),
         ) {
-            let source = r#"return { review = { require("commands.agy"){ name = "neon" } } }"#;
+            let source = r#"local agy = require("commands.agy")
+            return {
+                review = { agy { name = "neon" } },
+                build = { agy { name = "orchestrator", mode = "auto" } },
+            }"#;
             let modules = json!({ "commands.agy": agy_recipe() });
 
             let program = Program::load(json!({
@@ -952,17 +956,27 @@ mod tests {
             .unwrap();
             let mut config = Config::default();
             config.merge("test.lua", &program).unwrap();
-            let cmd = config.tasks["review"].agents["neon"].command.command.clone();
-            let inv = Invocation::parse(cmd).unwrap();
-            let settings_idx = inv.argv.iter().position(|a| a == "--settings").unwrap() + 1;
-            let parsed: Value = serde_json::from_str(&inv.argv[settings_idx]).unwrap();
-            prop_assert_eq!(
-                parsed,
-                json!({
-                    "toolPermission": "proceed-in-sandbox",
-                    "permissions": { "allow": [format!("read_file({good})")] },
-                })
-            );
+            let expected_settings = json!({
+                "toolPermission": "proceed-in-sandbox",
+                "permissions": { "allow": ["read_file(.git)", format!("read_file({good})")] },
+            });
+            for (task, name, mode) in [
+                ("review", "neon", "plan"),
+                ("build", "orchestrator", "auto"),
+            ] {
+                let cmd = config.tasks[task].agents[name].command.command.clone();
+                let inv = Invocation::parse(cmd).unwrap();
+                prop_assert!(inv.argv.contains(&"--sandbox".to_owned()));
+                let mode_idx = inv.argv.iter().position(|a| a == "--mode").unwrap() + 1;
+                prop_assert_eq!(&inv.argv[mode_idx], mode);
+                prop_assert_eq!(
+                    inv.argv.contains(&"--disable-slash-commands".to_owned()),
+                    mode != "plan"
+                );
+                let settings_idx = inv.argv.iter().position(|a| a == "--settings").unwrap() + 1;
+                let parsed: Value = serde_json::from_str(&inv.argv[settings_idx]).unwrap();
+                prop_assert_eq!(parsed, expected_settings.clone());
+            }
 
             let err = Program::load(json!({
                 "path": "test.lua",

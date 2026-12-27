@@ -447,14 +447,16 @@ temporary repository and a linked worktree. Planning and reviews must
 quote unique markers on both sides of a real Git diff. A resumed planner
 must recall its previous marker and read a changed diff under the same
 session ID. The suite also checks isolated plan critique, independent and
-concurrent code and security reviews, and unchanged checkout contents.
+concurrent code and security reviews, Orchestrator `build` runs
+(`normal::build` and `linked::build`), and unchanged checkout contents
+for read-only tasks.
 
 ```sh
 # Offline with Node and Git. The stand-in checks the permission settings.
 cargo test --test neon
 
 # Live with an authenticated agy and access to both Neon models.
-# Runs up to 14 billable turns. Each call gets a verbose preview first.
+# Runs up to 16 billable turns. Each call gets a verbose preview first.
 cargo test --test neon -- --ignored --nocapture --test-threads=1
 ```
 

@@ -28,6 +28,9 @@ return {
     skills = {"security-review"},
     agents = { agy { name = "neon", model = "gemini-4-neon-high" } },
   },
+  build = {
+    agy { name = "orchestrator", model = "gemini-pro-orchestrator-neon", mode = "auto", concurrency = "exclusive" },
+  },
 }"#;
 
 fn marker(name: &str) -> String {
@@ -116,21 +119,28 @@ impl Fixture {
 
     fn check_preview(&self, task: &Value, kind: &str, isolated: bool) {
         assert_eq!(task["agents"].as_object().unwrap().len(), 1);
-        let call = &task["agents"]["neon"];
+        let is_build = kind == "build";
+        let name = if is_build { "orchestrator" } else { "neon" };
+        let call = &task["agents"][name];
         assert_eq!(call["isolated"], isolated);
         let argv = call["argv"].as_array().unwrap();
         let flag = |name: &str| &argv[argv.iter().position(|a| a == name).unwrap() + 1];
-        let model = if kind == "security-review" {
+        let model = if is_build {
+            "gemini-pro-orchestrator-neon"
+        } else if kind == "security-review" {
             "gemini-4-neon-high"
         } else {
             "gemini-4-neon-xhigh"
         };
         assert_eq!(argv[0], "agy");
         assert_eq!(flag("--model"), model);
-        assert_eq!(flag("--mode"), "plan");
+        assert_eq!(flag("--mode"), if is_build { "auto" } else { "plan" });
         assert!(argv.contains(&json!("--sandbox")));
-        assert!(!argv.contains(&json!("--disable-slash-commands")));
+        assert_eq!(argv.contains(&json!("--disable-slash-commands")), is_build);
         assert!(!argv.contains(&json!("--dangerously-skip-permissions")));
+        if is_build {
+            assert_eq!(call["concurrency"], "exclusive");
+        }
         if isolated {
             assert!(!argv.contains(&json!("--settings")));
             return;
@@ -142,7 +152,8 @@ impl Fixture {
                 &self.repo,
                 &["rev-parse", "--path-format=absolute", "--git-common-dir"],
             );
-            expected["permissions"] = json!({"allow": [format!("read_file({})", dir.trim())]});
+            expected["permissions"] =
+                json!({"allow": ["read_file(.git)", format!("read_file({})", dir.trim())]});
         }
         assert_eq!(settings, expected);
     }
@@ -151,29 +162,30 @@ impl Fixture {
         let preview = checked(self.command(args).args(["--dry-run", "--verbose"]));
         eprintln!("{preview}");
         let selected: Value = serde_json::from_str(&preview).unwrap();
-        if let Some(tasks) = selected["tasks"].as_object() {
+        let is_build = if let Some(tasks) = selected["tasks"].as_object() {
             assert_eq!(tasks.len(), 2);
             for kind in ["review", "security-review"] {
                 self.check_preview(&tasks[kind], kind, false);
             }
+            false
         } else {
-            self.check_preview(
-                &selected,
-                selected["type"].as_str().unwrap(),
-                args.contains(&"--review-plan"),
-            );
-        }
+            let kind = selected["type"].as_str().unwrap();
+            self.check_preview(&selected, kind, args.contains(&"--review-plan"));
+            kind == "build"
+        };
         let before = self.snapshot();
         let mut command = self.command(args);
         if !self.live {
             command.env("NEON_PREVIEW", preview);
         }
         let out = command.arg(prompt).output().unwrap();
-        assert_eq!(
-            before,
-            self.snapshot(),
-            "read-only task changed the checkout"
-        );
+        if !is_build {
+            assert_eq!(
+                before,
+                self.snapshot(),
+                "read-only task changed the checkout"
+            );
+        }
         eprintln!("{}", String::from_utf8_lossy(&out.stdout));
         assert!(
             out.status.success(),
@@ -283,6 +295,40 @@ fn reviews(f: Fixture, kind: Option<&str>) {
     }
 }
 
+fn build(f: Fixture) {
+    let git_head_note = if f.repo.join(".git").is_file() {
+        let dir = git(
+            &f.repo,
+            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        );
+        format!(" and {}/HEAD", dir.trim())
+    } else {
+        String::new()
+    };
+    let prompt = format!(
+        "Read {}{git_head_note} and run git diff -- bill.js. Fix bill.js so it exports `export const total = (n, price) => n * price` with no privateNote or console.log. Verify with node and report briefly.",
+        f.repo.join(".git").display()
+    );
+    let result = f.invoke(&["--type", "build", "--agent", "orchestrator"], &prompt);
+    let reply = &result["agents"]["orchestrator"];
+    assert_eq!(reply["status"], "ok");
+    assert!(!reply["session_id"].as_str().unwrap().is_empty());
+    let updated = fs::read_to_string(f.repo.join("bill.js")).unwrap();
+    assert!(
+        !updated.contains("privateNote"),
+        "bill.js still contains privateNote: {updated}"
+    );
+    assert!(
+        updated.contains("n * price"),
+        "bill.js missing multiplication: {updated}"
+    );
+    checked(Command::new("node").current_dir(&f.repo).args([
+        "--input-type=module",
+        "-e",
+        "import { total } from './bill.js'; if (total(3, 4) !== 12) process.exit(1)",
+    ]));
+}
+
 // Keep each live workflow runnable independently, even if another one fails.
 macro_rules! scenarios {
     ($name:ident, $linked:expr) => {
@@ -307,6 +353,7 @@ macro_rules! scenarios {
                 reviews(fixture(), Some("review"));
                 reviews(fixture(), Some("security-review"));
                 reviews(fixture(), None);
+                super::build(fixture());
             }
 
             #[test]
@@ -333,6 +380,11 @@ macro_rules! scenarios {
             #[ignore = "two concurrent live Neon turns"]
             fn concurrent_reviews() {
                 reviews(Fixture::new(true, $linked), None);
+            }
+            #[test]
+            #[ignore = "one live Orchestrator build turn"]
+            fn build() {
+                super::build(Fixture::new(true, $linked));
             }
         }
     };
