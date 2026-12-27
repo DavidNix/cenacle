@@ -19,6 +19,7 @@ pub use validate::validate;
 const STARTER: &str = include_str!("starter.lua");
 
 #[derive(Default, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug))]
 #[serde(rename_all = "lowercase")]
 pub enum Concurrency {
     #[default]
@@ -235,6 +236,7 @@ pub struct Task {
 
 // Only the parent sees this metadata, and only when previewing a task.
 #[derive(Default, Serialize)]
+#[cfg_attr(test, derive(Debug, PartialEq, Eq))]
 pub struct Guidance {
     #[serde(skip_serializing_if = "Option::is_none")]
     prompt: Option<String>,
@@ -436,6 +438,21 @@ fn discover(explicit: Option<&Path>) -> Result<Vec<PathBuf>> {
 }
 
 impl Config {
+    #[cfg(test)]
+    pub(crate) fn from_lua(source: &str) -> Result<Self> {
+        let mut config = Self::default();
+        let program = Program::load(json!({
+            "path": "test.lua",
+            "source": source,
+            "modules": {},
+        }))?;
+        config.merge("test.lua", &program)?;
+        if let Some(error) = config.diagnostics.first() {
+            bail!("{}", error.message);
+        }
+        Ok(config)
+    }
+
     // Council and validate share one loader. Never dispatch a partial roster.
     pub fn load(explicit: Option<&Path>) -> Result<Self> {
         let config = Self::read(explicit);
@@ -610,5 +627,500 @@ impl Config {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::session;
+    use proptest::prelude::*;
+
+    fn spec_check_name(name: &str) -> bool {
+        !name.is_empty()
+            && !name.starts_with('-')
+            && name
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"_-.".contains(&c))
+    }
+
+    fn spec_check_model(model: &str) -> bool {
+        !model.is_empty()
+            && model.trim() == model
+            && !model.starts_with('-')
+            && !model.chars().any(char::is_control)
+            && !model.contains("{session_id}")
+            && !model.contains("{model}")
+    }
+
+    fn spec_check_skill_name(name: &str) -> bool {
+        let check = |part: &str| !matches!(part, "." | "..") && spec_check_name(part);
+        if let Some((plugin, skill)) = name.split_once(':') {
+            check(plugin) && check(skill)
+        } else {
+            check(name)
+        }
+    }
+
+    fn spec_check_session_id(id: &str) -> bool {
+        !id.is_empty()
+            && id.len() <= 256
+            && !id.starts_with('-')
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
+    }
+
+    fn arg_without_placeholders(blocked: &'static [&'static str]) -> impl Strategy<Value = String> {
+        prop_oneof![
+            3 => "[a-zA-Z0-9_./:'\"\\ $-]{0,16}",
+            1 => any::<String>(),
+        ]
+        .prop_filter("no NUL or blocked placeholders", move |s| {
+            !s.contains('\0') && blocked.iter().all(|p| !s.contains(p))
+        })
+    }
+
+    fn executable_token(blocked: &'static [&'static str]) -> impl Strategy<Value = String> {
+        arg_without_placeholders(blocked).prop_filter("valid executable", |s| {
+            !s.trim().is_empty() && Path::new(s).file_name().is_some()
+        })
+    }
+
+    fn model_candidate() -> impl Strategy<Value = String> {
+        prop_oneof![
+            3 => "[a-zA-Z0-9][a-zA-Z0-9/'\"\\ #$;|_.-]{0,24}",
+            1 => any::<String>(),
+        ]
+    }
+
+    fn session_id_candidate() -> impl Strategy<Value = String> {
+        prop_oneof![
+            3 => "[a-zA-Z0-9_.][a-zA-Z0-9_.-]{0,31}",
+            1 => any::<String>(),
+        ]
+    }
+
+    fn identifier() -> impl Strategy<Value = String> {
+        "[a-zA-Z0-9][a-zA-Z0-9_.-]{0,10}"
+    }
+
+    fn lua_quote(s: &str) -> String {
+        let mut out = String::with_capacity(s.len() + 2);
+        out.push('"');
+        for ch in s.chars() {
+            match ch {
+                '\\' => out.push_str("\\\\"),
+                '"' => out.push_str("\\\""),
+                '\n' => out.push_str("\\n"),
+                '\r' => out.push_str("\\r"),
+                '\0' => out.push_str("\\0"),
+                c => out.push(c),
+            }
+        }
+        out.push('"');
+        out
+    }
+
+    fn render_task(
+        skills: Option<&[String]>,
+        prompt: Option<Option<&str>>,
+        agents: &[(String, Option<String>)],
+    ) -> String {
+        let mut body = Vec::new();
+        if let Some(skills) = skills {
+            let items: Vec<String> = skills.iter().map(|s| lua_quote(s)).collect();
+            body.push(format!("skills = {{{}}}", items.join(", ")));
+        }
+        if let Some(prompt) = prompt {
+            match prompt {
+                Some(text) => body.push(format!("prompt = {}", lua_quote(text))),
+                None => body.push("prompt = false".to_owned()),
+            }
+        }
+        let mut entries = Vec::new();
+        for (name, cmd) in agents {
+            match cmd {
+                Some(cmd) => entries.push(format!(
+                    "{{ name = {}, command = {} }}",
+                    lua_quote(name),
+                    lua_quote(cmd)
+                )),
+                None => entries.push(format!("[{}] = false", lua_quote(name))),
+            }
+        }
+        if body.is_empty() && agents.iter().all(|(_, c)| c.is_some()) {
+            format!("{{ {} }}", entries.join(", "))
+        } else if agents.iter().any(|(_, c)| c.is_none()) {
+            let keyed: Vec<String> = agents
+                .iter()
+                .map(|(name, cmd)| match cmd {
+                    Some(cmd) => {
+                        format!("[{}] = {{ command = {} }}", lua_quote(name), lua_quote(cmd))
+                    }
+                    None => format!("[{}] = false", lua_quote(name)),
+                })
+                .collect();
+            body.push(format!("agents = {{ {} }}", keyed.join(", ")));
+            format!("{{ {} }}", body.join(", "))
+        } else {
+            body.push(format!("agents = {{ {} }}", entries.join(", ")));
+            format!("{{ {} }}", body.join(", "))
+        }
+    }
+
+    fn merge_layers(home_lua: &str, project_lua: &str) -> Result<Config> {
+        let mut config = Config::default();
+        let home = Program::load(json!({"path": "home.lua", "source": home_lua, "modules": {}}))?;
+        config.merge("home.lua", &home)?;
+        let project =
+            Program::load(json!({"path": "project.lua", "source": project_lua, "modules": {}}))?;
+        config.merge("project.lua", &project)?;
+        if let Some(error) = config.diagnostics.first() {
+            bail!("{}", error.message);
+        }
+        Ok(config)
+    }
+
+    fn agy_recipe() -> &'static str {
+        let reference = include_str!("../skills/cenacle/references/commands.md");
+        reference
+            .split_once("`commands/agy.lua`")
+            .unwrap()
+            .1
+            .split_once("```lua\n")
+            .unwrap()
+            .1
+            .split_once("\n```")
+            .unwrap()
+            .0
+    }
+
+    fn valid_git_dir() -> impl Strategy<Value = String> {
+        prop_oneof![
+            3 => "[a-zA-Z0-9/'\"\\ $;|_.?\\[\\]()-]{1,40}",
+            1 => any::<String>().prop_filter("nonempty safe bytes", |s| {
+                !s.is_empty() && s.bytes().all(|b| b >= 32 && b != 127 && b != b'*')
+            }),
+        ]
+        .prop_filter("no command placeholders", |s| {
+            !s.is_empty()
+                && s.bytes().all(|b| b >= 32 && b != 127 && b != b'*')
+                && !s.contains("{model}")
+                && !s.contains("{session_id}")
+        })
+    }
+
+    fn unsafe_git_dir() -> impl Strategy<Value = String> {
+        (
+            "[a-zA-Z0-9/_-]{0,10}",
+            prop_oneof![(0u8..32).prop_map(|b| b as char), Just('\x7f'), Just('*'),],
+            "[a-zA-Z0-9/_-]{0,10}",
+        )
+            .prop_map(|(prefix, bad, suffix)| format!("{prefix}{bad}{suffix}"))
+    }
+
+    proptest! {
+        #[test]
+        fn bind_model_preserves_arity_slot_and_shlex_round_trip(
+            exe in executable_token(&["{model}"]),
+            prefix in prop::collection::vec(arg_without_placeholders(&["{model}"]), 0..=4),
+            suffix in prop::collection::vec(arg_without_placeholders(&["{model}"]), 0..=4),
+            model in model_candidate(),
+        ) {
+            let mut argv = vec![exe];
+            argv.extend(prefix.clone());
+            argv.push("{model}".to_owned());
+            argv.extend(suffix);
+            let template = shlex::try_join(argv.iter().map(String::as_str)).unwrap();
+            let mut inv = Invocation::parse(template).unwrap();
+            prop_assert!(inv.has_model());
+            let expected_len = inv.argv.len();
+            let slot = 1 + prefix.len();
+            if check_model(&model).is_ok() {
+                inv.bind_model(&model).unwrap();
+                prop_assert_eq!(inv.argv.len(), expected_len);
+                prop_assert_eq!(&inv.argv[slot], &model);
+                prop_assert_eq!(shlex::split(&inv.command), Some(inv.argv));
+            }
+        }
+
+        #[test]
+        fn resume_bind_and_model_override_preserve_arity_and_shlex_round_trip(
+            exe in executable_token(&["{session_id}", "{model}"]),
+            prefix in prop::collection::vec(arg_without_placeholders(&["{session_id}", "{model}"]), 0..=3),
+            middle in prop::collection::vec(arg_without_placeholders(&["{session_id}", "{model}"]), 0..=3),
+            suffix in prop::collection::vec(arg_without_placeholders(&["{session_id}", "{model}"]), 0..=3),
+            has_model in any::<bool>(),
+            model_before_id in any::<bool>(),
+            id in session_id_candidate(),
+            model in model_candidate(),
+        ) {
+            let mut argv = vec![exe];
+            argv.extend(prefix.clone());
+            let (id_slot, model_slot) = if has_model && model_before_id {
+                let m = argv.len();
+                argv.push("{model}".to_owned());
+                argv.extend(middle);
+                let s = argv.len();
+                argv.push("{session_id}".to_owned());
+                (s, Some(m))
+            } else if has_model {
+                let s = argv.len();
+                argv.push("{session_id}".to_owned());
+                argv.extend(middle);
+                let m = argv.len();
+                argv.push("{model}".to_owned());
+                (s, Some(m))
+            } else {
+                let s = argv.len();
+                argv.push("{session_id}".to_owned());
+                (s, None)
+            };
+            argv.extend(suffix);
+            let template = shlex::try_join(argv.iter().map(String::as_str)).unwrap();
+            let resume = Resume::parse(template).unwrap();
+            let expected_len = resume.template.argv.len();
+            if session::check_id(&id).is_ok() {
+                let mut bound = resume.bind(&id).unwrap();
+                prop_assert_eq!(bound.argv.len(), expected_len);
+                prop_assert_eq!(&bound.argv[id_slot], &id);
+                prop_assert_eq!(shlex::split(&bound.command), Some(bound.argv.clone()));
+                if let Some(m_slot) = model_slot && check_model(&model).is_ok() {
+                    bound.bind_model(&model).unwrap();
+                    prop_assert_eq!(bound.argv.len(), expected_len);
+                    prop_assert_eq!(&bound.argv[id_slot], &id);
+                    prop_assert_eq!(&bound.argv[m_slot], &model);
+                    prop_assert_eq!(shlex::split(&bound.command), Some(bound.argv));
+                }
+            } else {
+                prop_assert!(resume.bind(&id).is_err());
+            }
+        }
+
+        #[test]
+        fn validators_enforce_exact_character_and_structure_rules(
+            s in prop_oneof![
+                2 => any::<String>(),
+                1 => "[a-zA-Z0-9_:./ \\t\\n\\r-]{0,30}",
+            ]
+        ) {
+            prop_assert_eq!(
+                check_name(&s).is_ok(),
+                spec_check_name(&s),
+                "check_name({:?})",
+                s
+            );
+            prop_assert_eq!(
+                check_model(&s).is_ok(),
+                spec_check_model(&s),
+                "check_model({:?})",
+                s
+            );
+            prop_assert_eq!(
+                check_skill_name(&s).is_ok(),
+                spec_check_skill_name(&s),
+                "check_skill_name({:?})",
+                s
+            );
+            prop_assert_eq!(
+                session::check_id(&s).is_ok(),
+                spec_check_session_id(&s),
+                "check_id({:?})",
+                s
+            );
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+
+        #[test]
+        fn agy_git_permission_escapes_valid_paths_and_rejects_unsafe_bytes(
+            good in valid_git_dir(),
+            bad in unsafe_git_dir(),
+        ) {
+            let source = r#"return { review = { require("commands.agy"){ name = "neon" } } }"#;
+            let modules = json!({ "commands.agy": agy_recipe() });
+
+            let program = Program::load(json!({
+                "path": "test.lua",
+                "source": source,
+                "modules": modules,
+                "workspace": { "git_common_dir": good },
+            }))
+            .unwrap();
+            let mut config = Config::default();
+            config.merge("test.lua", &program).unwrap();
+            let cmd = config.tasks["review"].agents["neon"].command.command.clone();
+            let inv = Invocation::parse(cmd).unwrap();
+            let settings_idx = inv.argv.iter().position(|a| a == "--settings").unwrap() + 1;
+            let parsed: Value = serde_json::from_str(&inv.argv[settings_idx]).unwrap();
+            prop_assert_eq!(
+                parsed,
+                json!({
+                    "toolPermission": "proceed-in-sandbox",
+                    "permissions": { "allow": [format!("read_file({good})")] },
+                })
+            );
+
+            let err = Program::load(json!({
+                "path": "test.lua",
+                "source": source,
+                "modules": modules,
+                "workspace": { "git_common_dir": bad },
+            }));
+            let msg = err.err().expect("unsafe git dir must fail").to_string();
+            prop_assert!(msg.contains("unsafe Git directory"), "{msg}");
+        }
+
+        #[test]
+        fn config_merge_is_order_independent_and_scopes_overrides_and_guidance(
+            task_names in prop::collection::btree_set(identifier(), 1..=3),
+            agent_pool in prop::collection::btree_set(identifier(), 1..=4),
+            shuffle_seed in any::<u64>(),
+            override_flags in prop::collection::vec(0u8..=2, 0..=12),
+            guidance_flags in prop::collection::vec(0u8..=3, 0..=3),
+        ) {
+            let tasks: Vec<String> = task_names.into_iter().collect();
+            let pool: Vec<String> = agent_pool.into_iter().collect();
+            let mut home_parts = Vec::new();
+            let mut project_parts = Vec::new();
+            let mut shuffled_home_parts = Vec::new();
+            let mut expected_agents: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+            let mut expected_guidance: BTreeMap<String, Guidance> = BTreeMap::new();
+
+            for (ti, task) in tasks.iter().enumerate() {
+                let mut home_entries = Vec::new();
+                let mut project_entries = Vec::new();
+                let mut expected_task_agents = BTreeMap::new();
+
+                for (ai, name) in pool.iter().enumerate() {
+                    let home_cmd = format!("tool-{ti}-{ai} --home");
+                    home_entries.push((name.clone(), Some(home_cmd.clone())));
+                    expected_task_agents.insert(name.clone(), home_cmd);
+
+                    let flag = override_flags.get(ti * 4 + ai).copied().unwrap_or(0);
+                    match flag {
+                        1 => {
+                            let proj_cmd = format!("tool-{ti}-{ai} --project");
+                            project_entries.push((name.clone(), Some(proj_cmd.clone())));
+                            expected_task_agents.insert(name.clone(), proj_cmd);
+                        }
+                        2 => {
+                            project_entries.push((name.clone(), None));
+                            expected_task_agents.remove(name);
+                        }
+                        _ => {}
+                    }
+                }
+
+                let mut shuffled_entries = home_entries.clone();
+                if shuffled_entries.len() > 1 {
+                    let rot = (shuffle_seed as usize + ti) % shuffled_entries.len();
+                    shuffled_entries.rotate_left(rot);
+                    shuffled_entries.reverse();
+                }
+
+                let home_skills = vec![format!("skill-{ti}")];
+                let home_prompt = format!("home prompt {ti}");
+                let gflag = guidance_flags.get(ti).copied().unwrap_or(0);
+                let (proj_skills, proj_prompt, final_guidance) = match gflag {
+                    // Override skills and prompt, leave agents empty (or keep project edits).
+                    1 => {
+                        let ps = vec![format!("proj-skill-{ti}")];
+                        let pp = format!("proj prompt {ti}");
+                        (
+                            Some(ps.clone()),
+                            Some(Some(pp.clone())),
+                            Guidance {
+                                prompt: Some(pp),
+                                skills: ps,
+                            },
+                        )
+                    }
+                    // Clear both skills and prompt.
+                    2 => (
+                        Some(Vec::new()),
+                        Some(None),
+                        Guidance {
+                            prompt: None,
+                            skills: Vec::new(),
+                        },
+                    ),
+                    // Override only skills, preserve prompt.
+                    3 => {
+                        let ps = vec![format!("only-skill-{ti}")];
+                        (
+                            Some(ps.clone()),
+                            None,
+                            Guidance {
+                                prompt: Some(home_prompt.clone()),
+                                skills: ps,
+                            },
+                        )
+                    }
+                    // Omit guidance in project, preserve home guidance.
+                    _ => (
+                        None,
+                        None,
+                        Guidance {
+                            prompt: Some(home_prompt.clone()),
+                            skills: home_skills.clone(),
+                        },
+                    ),
+                };
+
+                home_parts.push(format!(
+                    "[{}] = {}",
+                    lua_quote(task),
+                    render_task(Some(&home_skills), Some(Some(&home_prompt)), &home_entries)
+                ));
+                shuffled_home_parts.push(format!(
+                    "[{}] = {}",
+                    lua_quote(task),
+                    render_task(
+                        Some(&home_skills),
+                        Some(Some(&home_prompt)),
+                        &shuffled_entries
+                    )
+                ));
+                let proj_prompt_ref = proj_prompt.as_ref().map(|p| p.as_deref());
+                project_parts.push(format!(
+                    "[{}] = {}",
+                    lua_quote(task),
+                    render_task(proj_skills.as_deref(), proj_prompt_ref, &project_entries)
+                ));
+                expected_agents.insert(task.clone(), expected_task_agents);
+                expected_guidance.insert(task.clone(), final_guidance);
+            }
+
+            let home_lua = format!("return {{ {} }}", home_parts.join(", "));
+            let shuffled_home_lua = format!("return {{ {} }}", shuffled_home_parts.join(", "));
+            let project_lua = format!("return {{ {} }}", project_parts.join(", "));
+
+            let merged = merge_layers(&home_lua, &project_lua).unwrap();
+            let merged_shuffled = merge_layers(&shuffled_home_lua, &project_lua).unwrap();
+
+            for task in &tasks {
+                let actual: BTreeMap<String, String> = merged.tasks[task]
+                    .agents
+                    .iter()
+                    .map(|(k, a)| (k.clone(), a.command.command.clone()))
+                    .collect();
+                let actual_shuffled: BTreeMap<String, String> = merged_shuffled.tasks[task]
+                    .agents
+                    .iter()
+                    .map(|(k, a)| (k.clone(), a.command.command.clone()))
+                    .collect();
+                prop_assert_eq!(&actual, &expected_agents[task]);
+                prop_assert_eq!(&actual_shuffled, &actual);
+                prop_assert_eq!(&merged.tasks[task].guidance, &expected_guidance[task]);
+                prop_assert_eq!(
+                    &merged_shuffled.tasks[task].guidance,
+                    &expected_guidance[task]
+                );
+            }
+        }
     }
 }

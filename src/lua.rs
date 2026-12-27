@@ -298,4 +298,181 @@ mod tests {
         );
         assert!(Program::load(json!({"source":"\x1bLua","path":"test","modules":{}})).is_err());
     }
+
+    use proptest::prelude::*;
+    use serde_json::Map;
+
+    fn lua_string() -> impl Strategy<Value = String> {
+        prop_oneof![
+            4 => any::<String>(),
+            1 => prop::sample::select(vec![
+                String::new(),
+                "\0".to_owned(),
+                "a\0b".to_owned(),
+                "1".to_owned(),
+                "0".to_owned(),
+                "-1".to_owned(),
+                "end".to_owned(),
+                "return os.exit()".to_owned(),
+                "'\"\\\n\t\r".to_owned(),
+            ]),
+        ]
+    }
+
+    fn lua_float() -> impl Strategy<Value = f64> {
+        (prop::num::f64::NORMAL | prop::num::f64::SUBNORMAL | prop::num::f64::ZERO)
+            .prop_map(|f| if f == 0.0 { 0.0 } else { f })
+    }
+
+    fn non_null_json_value() -> impl Strategy<Value = Value> {
+        let leaf = prop_oneof![
+            any::<bool>().prop_map(Value::Bool),
+            any::<i64>().prop_map(Value::from),
+            lua_float().prop_map(Value::from),
+            lua_string().prop_map(Value::String),
+        ];
+        leaf.prop_recursive(5, 32, 6, |inner| {
+            prop_oneof![
+                prop::collection::vec(inner.clone(), 1..=6).prop_map(Value::Array),
+                prop::collection::btree_map(lua_string(), inner, 0..=6)
+                    .prop_map(|m| Value::Object(m.into_iter().collect())),
+            ]
+        })
+    }
+
+    fn any_json_value() -> impl Strategy<Value = Value> {
+        let leaf = prop_oneof![
+            Just(Value::Null),
+            any::<bool>().prop_map(Value::Bool),
+            any::<i64>().prop_map(Value::from),
+            lua_float().prop_map(Value::from),
+            lua_string().prop_map(Value::String),
+        ];
+        leaf.prop_recursive(5, 32, 6, |inner| {
+            prop_oneof![
+                prop::collection::vec(inner.clone(), 0..=6).prop_map(Value::Array),
+                prop::collection::btree_map(lua_string(), inner, 0..=6)
+                    .prop_map(|m| Value::Object(m.into_iter().collect())),
+            ]
+        })
+    }
+
+    fn safe_identifier() -> impl Strategy<Value = String> {
+        "[a-zA-Z_][a-zA-Z0-9_]{0,12}".prop_filter("not a Lua keyword", |s| {
+            !matches!(
+                s.as_str(),
+                "and"
+                    | "break"
+                    | "do"
+                    | "else"
+                    | "elseif"
+                    | "end"
+                    | "false"
+                    | "for"
+                    | "function"
+                    | "goto"
+                    | "if"
+                    | "in"
+                    | "local"
+                    | "nil"
+                    | "not"
+                    | "or"
+                    | "repeat"
+                    | "return"
+                    | "then"
+                    | "true"
+                    | "until"
+                    | "while"
+            )
+        })
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+
+        #[test]
+        fn json_round_trip_through_lua_identity(value in prop_oneof![
+            1 => Just(Value::Null),
+            9 => non_null_json_value(),
+        ]) {
+            let mut vm = with_output("return event");
+            let result = vm.run(c"output", &value).unwrap();
+            prop_assert_eq!(result, value);
+        }
+
+        #[test]
+        fn empty_arrays_and_null_object_fields_follow_lua_semantics(
+            fields in prop::collection::btree_map(
+                lua_string(),
+                prop_oneof![Just(Value::Null), non_null_json_value()],
+                0..=8,
+            )
+        ) {
+            let mut vm = with_output("return event");
+            let empty = vm.run(c"output", &Value::Array(Vec::new())).unwrap();
+            prop_assert_eq!(empty, Value::Object(Map::new()));
+
+            let input = Value::Object(fields.clone().into_iter().collect());
+            let expected: Map<String, Value> = fields
+                .into_iter()
+                .filter(|(_, v)| !v.is_null())
+                .collect();
+            let mut vm = with_output("return event");
+            let result = vm.run(c"output", &input).unwrap();
+            prop_assert_eq!(result, Value::Object(expected));
+        }
+
+        #[test]
+        fn arbitrary_json_never_panics_and_depth_limit_is_enforced(
+            value in any_json_value(),
+            depth in 49usize..=64,
+            use_array in any::<bool>(),
+        ) {
+            let mut vm = with_output("return event");
+            let _ = vm.run(c"output", &value);
+
+            let mut deep = Value::from(1);
+            for _ in 0..depth {
+                deep = if use_array {
+                    Value::Array(vec![deep])
+                } else {
+                    json!({ "a": deep })
+                };
+            }
+            let mut vm = with_output("return event");
+            let err = vm.run(c"output", &deep).unwrap_err();
+            prop_assert!(
+                err.to_string().contains("too large or recursive"),
+                "unexpected error for depth {depth}: {err}"
+            );
+        }
+
+        #[test]
+        fn invalid_lua_tables_bytes_and_floats_are_rejected(
+            sparse_index in 3i64..=500,
+            non_pos_key in -100i64..=0,
+            key in safe_identifier(),
+            byte in 0x80u8..=0xff,
+            non_finite_expr in prop::sample::select(vec!["0/0", "1/0", "-1/0"]),
+        ) {
+            let sparse_code = format!("return {{ [1] = 1, [{sparse_index}] = 1 }}");
+            let err = with_output(&sparse_code).run(c"output", &Value::Null).unwrap_err();
+            prop_assert!(err.to_string().contains("dense"), "{err}");
+
+            let non_pos_code = format!("return {{ [{non_pos_key}] = 1 }}");
+            let err = with_output(&non_pos_code).run(c"output", &Value::Null).unwrap_err();
+            prop_assert!(err.to_string().contains("string keys"), "{err}");
+
+            let mixed_code = format!("return {{ 1, {key} = 2 }}");
+            let err = with_output(&mixed_code).run(c"output", &Value::Null).unwrap_err();
+            prop_assert!(err.to_string().contains("dense"), "{err}");
+
+            let bad_utf8_code = format!("return string.char({byte})");
+            prop_assert!(with_output(&bad_utf8_code).run(c"output", &Value::Null).is_err());
+
+            let float_code = format!("return {non_finite_expr}");
+            let err = with_output(&float_code).run(c"output", &Value::Null).unwrap_err();
+            prop_assert!(err.to_string().contains("non-finite"), "{err}");
+        }
+    }
 }
