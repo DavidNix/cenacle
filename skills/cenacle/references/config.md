@@ -16,6 +16,7 @@ in use. It starts no agents. If no config exists, start with
 | Switch models for one request | [Model overrides](#model-overrides) |
 | Configure execution | [Concurrency](#concurrency), [commands](#commands-and-arguments) and [modules](#reusable-command-modules) |
 | Continue a conversation | [Sessions](#session-continuity) and [Lua hooks](#lua-input-and-output-hooks) |
+| Run Cenacle from a restricted terminal | [Parent sandbox](#parent-sandbox) |
 | Check or repair a setup | [Validation](#validation), [troubleshooting](#troubleshooting) and [migration](#migration) |
 
 ## Configuration locations and precedence
@@ -486,6 +487,44 @@ Check the Lua functions in the source. Actual commands can run arbitrary
 programs. Test new protocols with a local stand-in.
 
 ## Troubleshooting
+
+### Parent sandbox
+
+If preview cannot read `~/.config/cenacle/config.lua` or `commands/`, check
+the parent terminal's file access, including symlink targets in a dotfiles
+checkout. A successful preview starts no children. If several CLIs then
+fail to read credentials, save sessions, bind a local listener or reach
+their providers, check the parent's restrictions before changing child flags.
+
+Run `cenacle council` directly so the parent's approval rules can match it.
+Before granting persistent access, inspect [project overrides](#project-overrides)
+and `--dry-run --verbose`. Even a familiar name can launch a different
+program. Only change user settings when requested.
+
+- **Antigravity** — In `~/.gemini/antigravity-cli/settings.json`,
+  `permissions.allow` can include `command(cenacle)` and
+  `read_file(/absolute/path/to/.config/cenacle/*)`. Substitute the actual
+  home path. In `~/.gemini/config/GEMINI.md`, remind the parent to use
+  `BypassSandbox: true` for every `cenacle council` call, including dry runs.
+- **Codex** — A file such as `~/.codex/rules/shared.rules` can contain
+  `prefix_rule(pattern=["cenacle"], decision="allow")`. This covers all
+  Cenacle subcommands. For narrower access use `["cenacle", "council"]`.
+
+Command approval alone does not authorize sharing project data. If Codex
+automatic review blocks a brief, check the user's `[auto_review]` policy in
+`~/.codex/config.toml`. For a trusted roster, the user can add guidance like
+the following while preserving existing protections. Confirm the scope of
+trust before extending it to future roster changes.
+
+> When I request Cenacle, the agents, models and providers selected for that
+> task may receive the minimum project context needed to complete it. Keep
+> credentials, secrets, private customer data and sensitive personal data
+> out of briefs. Evaluate other destinations and side effects separately.
+
+For a tool denial inside a running child, check [failed calls](#failed-calls)
+and the child's [agy](harnesses/agy.md) or [Codex](harnesses/codex.md) settings.
+
+### Configuration errors
 
 | Symptom | What to check |
 | --- | --- |

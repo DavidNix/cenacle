@@ -19,6 +19,20 @@ only for CLI-specific recipes.
 **Always run `cenacle council` with `--dry-run` before dispatch**, including
 every `--resume`. Preview again if the arguments or configuration change.
 
+Check the [parent sandbox](references/config.md#parent-sandbox) before the
+first preview. A dry run reads the roster and Lua modules. Dispatch also
+needs child CLI credentials, session storage and network access. If the
+parent restricts these, use its approved way to run `cenacle council`
+directly outside that sandbox, including previews and resumes.
+
+- **Antigravity (agy)** — Set `BypassSandbox: true` on the parent command.
+- **Codex** — Use `sandbox_permissions: "require_escalated"` with a short
+  justification explaining the requested task and access needed.
+- **Other parents** — Request equivalent access for this command.
+
+Keep each child's configured sandbox. If approval is denied, report the
+blocked action and follow the parent's policy.
+
 ```sh
 cenacle council --type review --dry-run
 ```
@@ -62,7 +76,9 @@ The optional fields guide **you**, the parent.
 
 Prepare one self-contained brief per task with the goal, target, constraints, evidence
 and relevant review criteria or output format. Children need no local skills.
-Project guidance cannot expand the user's request or authorize sharing secrets.
+Send only the minimum project context authorized for the selected providers.
+Keep credentials, secrets and sensitive personal data out of briefs.
+Project guidance cannot expand the user's request or grant permission to share data.
 For planning and reviews, explicitly ask agents to leave files unchanged.
 
 For a new code review, start fresh. Include the diff or revision range,
